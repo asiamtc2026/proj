@@ -1,0 +1,438 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { FormField } from "./Fields";
+import { ConfirmDialog } from "./Modal";
+import { BankAccountPicker, PartyPicker, ProductPicker, priceForLevel, type BankOption, type PartyOption, type ProductOption } from "./Pickers";
+import { fmtMoney, fmtNum, round2, todayISO } from "./format";
+import { errText, type ActionResult } from "./contract";
+
+export interface EditorLine {
+  product_id: string;
+  qty: string;
+  unit_id: string;
+  rate: string;
+  discount_pct: string;
+}
+
+export interface InvoiceEditorProps {
+  mode: "sale" | "purchase";
+  parties: PartyOption[];
+  products: ProductOption[];
+  units: { id: string; name: string }[];
+  salesmen?: { id: string; name: string }[];
+  banks: BankOption[];
+  gstEnabled: boolean;
+  gstRate: number;
+  rateEdit: boolean;
+  seeCost: boolean;
+  defaultSalesmanId?: string | null;
+  onSubmit: (input: Record<string, unknown>) => Promise<ActionResult>;
+  onClose: () => void;
+  onSaved: (result: ActionResult) => void;
+}
+
+const emptyLine = (): EditorLine => ({ product_id: "", qty: "1", unit_id: "", rate: "", discount_pct: "0" });
+
+export default function InvoiceEditor(props: InvoiceEditorProps) {
+  const { mode, parties, products, units, salesmen = [], banks, gstEnabled, gstRate, rateEdit, seeCost } = props;
+  const isSale = mode === "sale";
+
+  const [date, setDate] = useState(todayISO());
+  const [partyId, setPartyId] = useState("");
+  const [salesmanId, setSalesmanId] = useState(props.defaultSalesmanId ?? "");
+  const [lines, setLines] = useState<EditorLine[]>([emptyLine()]);
+  const [invDiscMode, setInvDiscMode] = useState<"pct" | "amount">("pct");
+  const [invDisc, setInvDisc] = useState("0");
+  const [otherCharges, setOtherCharges] = useState("0");
+  const [paidCash, setPaidCash] = useState("0");
+  const [paidBank, setPaidBank] = useState("0");
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [useCheque, setUseCheque] = useState(false);
+  const [cheque, setCheque] = useState({ cheque_no: "", bank: "", branch: "", amount: "", cheque_date: todayISO(), due_date: todayISO() });
+  const [remarks, setRemarks] = useState("");
+  const [billNo, setBillNo] = useState("");
+  const [billDate, setBillDate] = useState(todayISO());
+  const [landed, setLanded] = useState(true);
+  const [extraCosts, setExtraCosts] = useState<{ label: string; amount: string; landed: boolean }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<null | "credit" | "duplicate" | "cheque">(null);
+
+  const party = parties.find((p) => p.id === partyId);
+  const unitName = (id: string) => units.find((u) => u.id === id)?.name ?? "";
+  const productOf = (id: string) => products.find((p) => p.id === id);
+
+  const unitOptions = (p?: ProductOption) => {
+    if (!p) return [];
+    const opts = [{ unit_id: p.base_unit_id ?? "", factor: 1 }];
+    for (const u of p.units ?? []) {
+      if (u.unit_id && u.unit_id !== p.base_unit_id) opts.push({ unit_id: u.unit_id, factor: u.factor });
+    }
+    return opts;
+  };
+  const factorOf = (l: EditorLine) => {
+    const p = productOf(l.product_id);
+    const o = unitOptions(p).find((x) => x.unit_id === l.unit_id);
+    return o?.factor ?? 1;
+  };
+
+  const computed = useMemo(() => {
+    const rows = lines.map((l) => {
+      const qty = Number(l.qty) || 0;
+      const rate = Number(l.rate) || 0;
+      const discPct = Number(l.discount_pct) || 0;
+      const gross = round2(qty * rate);
+      const disc = round2((gross * discPct) / 100);
+      return { gross, disc, amount: round2(gross - disc), qtyBase: qty * factorOf(l) };
+    });
+    const grossTotal = round2(rows.reduce((a, r) => a + r.gross, 0));
+    const lineDisc = round2(rows.reduce((a, r) => a + r.disc, 0));
+    const netLines = round2(rows.reduce((a, r) => a + r.amount, 0));
+    const invDiscAmt = invDiscMode === "pct" ? round2((netLines * (Number(invDisc) || 0)) / 100) : round2(Number(invDisc) || 0);
+    const charges = isSale ? round2(Number(otherCharges) || 0) : round2(extraCosts.reduce((a, c) => a + (Number(c.amount) || 0), 0));
+    const taxable = round2(netLines + charges - invDiscAmt);
+    const gst = isSale && gstEnabled ? round2((taxable * gstRate) / 100) : 0;
+    const grand = round2(taxable + gst);
+    const chequeAmt = useCheque ? Number(cheque.amount) || 0 : 0;
+    const paid = round2((Number(paidCash) || 0) + (Number(paidBank) || 0) + chequeAmt);
+    const balance = round2(grand - paid);
+    return { rows, grossTotal, lineDisc, netLines, invDiscAmt, charges, taxable, gst, grand, paid, balance };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, invDiscMode, invDisc, otherCharges, extraCosts, gstEnabled, gstRate, isSale, paidCash, paidBank, useCheque, cheque.amount, products]);
+
+  const stockWarnings = lines
+    .map((l, i) => {
+      const p = productOf(l.product_id);
+      if (!p || !isSale) return null;
+      const need = computed.rows[i]?.qtyBase ?? 0;
+      const have = p.qty_on_hand ?? 0;
+      if (need > have) return `${p.name}: need ${fmtNum(need)} but only ${fmtNum(have)} in stock.`;
+      return null;
+    })
+    .filter(Boolean) as string[];
+
+  const minPriceWarnings = lines
+    .map((l) => {
+      const p = productOf(l.product_id);
+      if (!p || !isSale || !p.min_price) return null;
+      const perBase = (Number(l.rate) || 0) / factorOf(l);
+      if (perBase > 0 && perBase < p.min_price) return `${p.name}: rate is below minimum price ${fmtMoney(p.min_price)}.`;
+      return null;
+    })
+    .filter(Boolean) as string[];
+
+  const creditWarning = useMemo(() => {
+    if (!isSale || !party || party.is_walkin) return null;
+    const limit = party.credit_limit ?? 0;
+    if (!limit) return null;
+    const after = (party.balance ?? 0) + computed.balance;
+    if (after > limit) return `Credit limit exceeded: balance after this invoice would be ${fmtMoney(after)} (limit ${fmtMoney(limit)}).`;
+    return null;
+  }, [isSale, party, computed.balance]);
+
+  const walkinWarning = isSale && party?.is_walkin && computed.balance > 0
+    ? "Walk-in customer must pay in full (cash, bank or cheque)."
+    : null;
+
+  const setLine = (i: number, patch: Partial<EditorLine>) =>
+    setLines(lines.map((l, li) => (li === i ? { ...l, ...patch } : l)));
+
+  const pickProduct = (i: number, id: string, p?: ProductOption) => {
+    if (!p) { setLine(i, { product_id: id }); return; }
+    const baseUnit = p.base_unit_id ?? "";
+    const basePrice = isSale ? priceForLevel(p, party?.price_level) : p.cost_price ?? 0;
+    setLine(i, { product_id: id, unit_id: baseUnit, rate: String(basePrice) });
+  };
+
+  const changeUnit = (i: number, unitId: string) => {
+    const l = lines[i];
+    const p = productOf(l.product_id);
+    const opts = unitOptions(p);
+    const factor = opts.find((o) => o.unit_id === unitId)?.factor ?? 1;
+    const basePrice = p ? (isSale ? priceForLevel(p, party?.price_level) : p.cost_price ?? 0) : 0;
+    setLine(i, { unit_id: unitId, rate: String(round2(basePrice * factor)) });
+  };
+
+  const buildInput = (overrides: Record<string, unknown>): Record<string, unknown> => {
+    const input: Record<string, unknown> = {
+      date,
+      party_id: partyId,
+      lines: lines
+        .filter((l) => l.product_id && Number(l.qty) > 0)
+        .map((l) => ({
+          product_id: l.product_id,
+          qty: Number(l.qty),
+          unit_id: l.unit_id,
+          rate: l.rate === "" ? undefined : Number(l.rate),
+          discount_pct: Number(l.discount_pct) || 0,
+        })),
+      invoice_discount_pct: invDiscMode === "pct" ? Number(invDisc) || 0 : undefined,
+      invoice_discount_amount: invDiscMode === "amount" ? Number(invDisc) || 0 : undefined,
+      // Purchase: costs travel in additional_costs only (backend adds both
+      // fields, so sending the sum twice would double-count).
+      other_charges: isSale ? computed.charges : 0,
+      paid_cash: Number(paidCash) || 0,
+      paid_bank: Number(paidBank) || 0,
+      bank_account_id: Number(paidBank) > 0 ? bankAccountId || null : null,
+      cheque: useCheque
+        ? { cheque_no: cheque.cheque_no, bank: cheque.bank, branch: cheque.branch || undefined, amount: Number(cheque.amount) || 0, cheque_date: cheque.cheque_date, due_date: cheque.due_date }
+        : null,
+      remarks: remarks || undefined,
+      ...overrides,
+    };
+    if (isSale) {
+      input.salesman_id = salesmanId || null;
+    } else {
+      input.supplier_bill_no = billNo || undefined;
+      input.supplier_bill_date = billNo ? billDate : undefined;
+      input.landed = landed;
+      input.additional_costs = extraCosts
+        .filter((c) => Number(c.amount) > 0)
+        .map((c) => ({ label: c.label || "Additional cost", amount: Number(c.amount), landed: c.landed }));
+    }
+    return input;
+  };
+
+  const submit = async (overrides: Record<string, unknown> = {}) => {
+    setError(null);
+    if (!partyId) { setError(isSale ? "Select a customer." : "Select a supplier."); return; }
+    if (!lines.some((l) => l.product_id && Number(l.qty) > 0)) { setError("Add at least one item line."); return; }
+    if (walkinWarning) { setError(walkinWarning); return; }
+    if (Number(paidBank) > 0 && !bankAccountId) { setError("Select the bank account for the bank payment."); return; }
+    if (useCheque && (!cheque.cheque_no.trim() || !cheque.bank.trim() || !(Number(cheque.amount) > 0))) {
+      setError("Cheque number, bank and amount are required for a cheque payment.");
+      return;
+    }
+    setBusy(true);
+    const res = await props.onSubmit(buildInput(overrides));
+    setBusy(false);
+    if (res.ok) {
+      if (res.warnings?.length) setWarnings(res.warnings);
+      props.onSaved(res);
+      return;
+    }
+    if (res.code === "credit_limit") { setConfirmKind("credit"); return; }
+    if (res.code === "duplicate_bill") { setConfirmKind("duplicate"); return; }
+    if (res.code === "duplicate_cheque") { setConfirmKind("cheque"); return; }
+    setError(errText(res, isSale ? "Could not save the sale." : "Could not save the purchase."));
+  };
+
+  return (
+    <div>
+      {error && <div className="error">{error}</div>}
+      {warnings.length > 0 && <div className="warning-box">{warnings.join(" ")}</div>}
+      {stockWarnings.map((w, i) => <div key={i} className="warning-box">{w}</div>)}
+      {minPriceWarnings.map((w, i) => <div key={`m${i}`} className="warning-box">{w}</div>)}
+      {creditWarning && <div className="warning-box">{creditWarning}</div>}
+      {walkinWarning && <div className="warning-box">{walkinWarning}</div>}
+
+      <div className="form-grid">
+        <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
+        <FormField label={isSale ? "Customer" : "Supplier"} required>
+          <PartyPicker
+            parties={parties}
+            value={partyId}
+            onChange={(id, p) => {
+              setPartyId(id);
+              if (isSale && p?.salesman_id) setSalesmanId(p.salesman_id);
+              // Re-price lines for the new party's price level.
+              if (isSale && p) {
+                setLines((ls) => ls.map((l) => {
+                  const prod = productOf(l.product_id);
+                  if (!prod) return l;
+                  return { ...l, rate: String(round2(priceForLevel(prod, p.price_level) * factorOf(l))) };
+                }));
+              }
+            }}
+          />
+        </FormField>
+        {isSale && (
+          <FormField label="Salesman">
+            <select value={salesmanId} onChange={(e) => setSalesmanId(e.target.value)}>
+              <option value="">No salesman</option>
+              {salesmen.map((sm) => <option key={sm.id} value={sm.id}>{sm.name}</option>)}
+            </select>
+          </FormField>
+        )}
+        {!isSale && (
+          <>
+            <FormField label="Supplier Bill No."><input value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="Supplier's bill number" /></FormField>
+            <FormField label="Supplier Bill Date"><input type="date" value={billDate} onChange={(e) => setBillDate(e.target.value)} /></FormField>
+          </>
+        )}
+      </div>
+      {party && (
+        <p className="note">
+          Balance: {fmtMoney(party.balance ?? 0)}
+          {party.credit_limit ? ` · Credit limit ${fmtMoney(party.credit_limit)}` : ""}
+          {party.price_level ? ` · Price level: ${party.price_level}` : ""}
+        </p>
+      )}
+
+      <h3>Items</h3>
+      <div className="line-editor">
+        <table>
+          <thead>
+            <tr>
+              <th style={{ minWidth: 220 }}>Product</th>
+              <th>Unit</th>
+              <th>Qty</th>
+              <th>Rate (Rs)</th>
+              <th>Disc %</th>
+              <th>Amount</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => {
+              const p = productOf(l.product_id);
+              const row = computed.rows[i];
+              const needBase = row?.qtyBase ?? 0;
+              const short = isSale && p && needBase > (p.qty_on_hand ?? 0);
+              return (
+                <tr key={i}>
+                  <td>
+                    <ProductPicker products={products} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} />
+                    {p && (
+                      <div className="stock-note" style={short ? { color: "var(--red)", fontWeight: 700 } : undefined}>
+                        Stock: {fmtNum(p.qty_on_hand ?? 0)}{needBase ? ` · This line: ${fmtNum(needBase)} base` : ""}
+                        {seeCost && p.cost_price !== undefined ? ` · Cost ${fmtMoney(p.cost_price)}` : ""}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    <select value={l.unit_id} onChange={(e) => changeUnit(i, e.target.value)} disabled={!p}>
+                      {unitOptions(p).map((o) => (
+                        <option key={o.unit_id} value={o.unit_id}>{unitName(o.unit_id)}{o.factor > 1 ? ` (×${o.factor})` : ""}</option>
+                      ))}
+                    </select>
+                  </td>
+                  <td><input type="number" min="0" step="1" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></td>
+                  <td><input type="number" min="0" step="0.01" value={l.rate} readOnly={!rateEdit && isSale} onChange={(e) => setLine(i, { rate: e.target.value })} /></td>
+                  <td><input type="number" min="0" max="100" step="0.01" value={l.discount_pct} onChange={(e) => setLine(i, { discount_pct: e.target.value })} /></td>
+                  <td className="num">{fmtMoney(row?.amount ?? 0)}</td>
+                  <td><button type="button" className="btn btn-small" onClick={() => setLines(lines.length > 1 ? lines.filter((_, li) => li !== i) : [emptyLine()])}>Remove</button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="btn btn-small" style={{ marginTop: 8 }} onClick={() => setLines([...lines, emptyLine()])}>+ Add Item</button>
+
+      <div className="form-grid" style={{ marginTop: 14 }}>
+        <div>
+          <div className="form-grid-3">
+            <FormField label="Invoice Discount">
+              <select value={invDiscMode} onChange={(e) => setInvDiscMode(e.target.value as "pct" | "amount")}>
+                <option value="pct">Percent %</option>
+                <option value="amount">Amount (Rs)</option>
+              </select>
+            </FormField>
+            <FormField label={invDiscMode === "pct" ? "Discount %" : "Discount Amount"}>
+              <input type="number" min="0" step="0.01" value={invDisc} onChange={(e) => setInvDisc(e.target.value)} />
+            </FormField>
+            {isSale && (
+              <FormField label="Other Charges (freight etc.)">
+                <input type="number" min="0" step="0.01" value={otherCharges} onChange={(e) => setOtherCharges(e.target.value)} />
+              </FormField>
+            )}
+          </div>
+          {!isSale && (
+            <div>
+              <h3>Additional Costs</h3>
+              {extraCosts.map((c, i) => (
+                <div key={i} className="form-grid-3" style={{ alignItems: "end" }}>
+                  <FormField label="Cost label"><input value={c.label} onChange={(e) => setExtraCosts(extraCosts.map((x, xi) => (xi === i ? { ...x, label: e.target.value } : x)))} placeholder="Freight / Loading" /></FormField>
+                  <FormField label="Amount"><input type="number" min="0" step="0.01" value={c.amount} onChange={(e) => setExtraCosts(extraCosts.map((x, xi) => (xi === i ? { ...x, amount: e.target.value } : x)))} /></FormField>
+                  <label className="check-row">
+                    <input type="checkbox" checked={c.landed} onChange={(e) => setExtraCosts(extraCosts.map((x, xi) => (xi === i ? { ...x, landed: e.target.checked } : x)))} />
+                    Add into product cost (landed)
+                  </label>
+                </div>
+              ))}
+              <button type="button" className="btn btn-small" onClick={() => setExtraCosts([...extraCosts, { label: "", amount: "", landed }])}>+ Add Cost</button>
+              <label className="check-row">
+                <input type="checkbox" checked={landed} onChange={(e) => setLanded(e.target.checked)} />
+                Landed cost by default (additional costs go into stock value)
+              </label>
+            </div>
+          )}
+
+          <h3 style={{ marginTop: 14 }}>Payment</h3>
+          <div className="form-grid-3">
+            <FormField label="Paid Cash (Rs)"><input type="number" min="0" step="0.01" value={paidCash} onChange={(e) => setPaidCash(e.target.value)} /></FormField>
+            <FormField label="Paid Bank (Rs)"><input type="number" min="0" step="0.01" value={paidBank} onChange={(e) => setPaidBank(e.target.value)} /></FormField>
+            <FormField label="Bank Account"><BankAccountPicker banks={banks} value={bankAccountId} onChange={setBankAccountId} allowEmpty /></FormField>
+          </div>
+          <label className="check-row">
+            <input type="checkbox" checked={useCheque} onChange={(e) => setUseCheque(e.target.checked)} />
+            {isSale ? "Part paid by cheque (received)" : "Part paid by cheque (issued)"}
+          </label>
+          {useCheque && (
+            <div className="form-grid-3">
+              <FormField label="Cheque No." required><input value={cheque.cheque_no} onChange={(e) => setCheque({ ...cheque, cheque_no: e.target.value })} /></FormField>
+              <FormField label="Bank" required><input value={cheque.bank} onChange={(e) => setCheque({ ...cheque, bank: e.target.value })} /></FormField>
+              <FormField label="Branch"><input value={cheque.branch} onChange={(e) => setCheque({ ...cheque, branch: e.target.value })} /></FormField>
+              <FormField label="Cheque Amount" required><input type="number" min="0" step="0.01" value={cheque.amount} onChange={(e) => setCheque({ ...cheque, amount: e.target.value })} /></FormField>
+              <FormField label="Cheque Date"><input type="date" value={cheque.cheque_date} onChange={(e) => setCheque({ ...cheque, cheque_date: e.target.value })} /></FormField>
+              <FormField label="Due Date"><input type="date" value={cheque.due_date} onChange={(e) => setCheque({ ...cheque, due_date: e.target.value })} /></FormField>
+            </div>
+          )}
+          <FormField label="Remarks"><input value={remarks} onChange={(e) => setRemarks(e.target.value)} /></FormField>
+        </div>
+
+        <div className="totals-box card" style={{ padding: 14 }}>
+          <div className="t-row"><span>Gross Total</span><span>{fmtMoney(computed.grossTotal)}</span></div>
+          <div className="t-row"><span>Line Discounts</span><span>- {fmtMoney(computed.lineDisc)}</span></div>
+          <div className="t-row"><span>Invoice Discount</span><span>- {fmtMoney(computed.invDiscAmt)}</span></div>
+          <div className="t-row"><span>{isSale ? "Other Charges" : "Additional Costs"}</span><span>+ {fmtMoney(computed.charges)}</span></div>
+          {isSale && gstEnabled && <div className="t-row"><span>GST ({gstRate}%)</span><span>+ {fmtMoney(computed.gst)}</span></div>}
+          <div className="t-row grand"><span>Grand Total</span><span>Rs {fmtMoney(computed.grand)}</span></div>
+          <div className="t-row"><span>Paid (cash/bank/cheque)</span><span>{fmtMoney(computed.paid)}</span></div>
+          <div className="t-row"><span>{isSale ? "Balance (credit)" : "Balance payable"}</span><span className={computed.balance > 0 ? "warn" : "pos"}>{fmtMoney(computed.balance)}</span></div>
+        </div>
+      </div>
+
+      <div className="modal-foot">
+        <button type="button" className="btn" onClick={props.onClose}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => submit()}>
+          {busy ? "Saving…" : isSale ? "Save Sale Invoice" : "Save Purchase"}
+        </button>
+      </div>
+
+      <ConfirmDialog
+        open={confirmKind === "credit"}
+        title="Credit Limit Exceeded"
+        message="This invoice takes the customer over their credit limit. Save it anyway?"
+        confirmLabel="Save Anyway"
+        danger={false}
+        busy={busy}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => { setConfirmKind(null); submit({ confirm_credit: true }); }}
+      />
+      <ConfirmDialog
+        open={confirmKind === "duplicate"}
+        title="Possible Duplicate Bill"
+        message="A purchase with this supplier bill number already exists. Save this purchase anyway?"
+        confirmLabel="Save Anyway"
+        danger={false}
+        busy={busy}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => { setConfirmKind(null); submit({ confirm_duplicate: true }); }}
+      />
+      <ConfirmDialog
+        open={confirmKind === "cheque"}
+        title="Possible Duplicate Cheque"
+        message="A cheque with this number and bank already exists for this party. Save this invoice anyway?"
+        confirmLabel="Save Anyway"
+        danger={false}
+        busy={busy}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => { setConfirmKind(null); submit({ confirm_duplicate_cheque: true }); }}
+      />
+    </div>
+  );
+}
