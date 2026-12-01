@@ -72,7 +72,16 @@ function toLedgerView(
   openingBalance: number,
   sign: 1 | -1,
 ): LedgerLineView[] {
-  const sorted = lines.slice().sort((a, b) => (a.date === b.date ? (a.id < b.id ? -1 : 1) : a.date < b.date ? -1 : 1));
+  // Same-date order must follow posting order (voucher seq, then line seq),
+  // never the random UUID — otherwise running balances jump around mid-day.
+  const voucherSeq = new Map(db.vouchers.map((v, i) => [v.id, v.seq ?? i + 1]));
+  const lineSeq = new Map(db.gl_lines.map((l, i) => [l.id, l.seq ?? i + 1]));
+  const sorted = lines.slice().sort((a, b) =>
+    a.date !== b.date
+      ? a.date < b.date ? -1 : 1
+      : (voucherSeq.get(a.voucher_id) ?? 0) - (voucherSeq.get(b.voucher_id) ?? 0) ||
+        (lineSeq.get(a.id) ?? 0) - (lineSeq.get(b.id) ?? 0),
+  );
   let running = openingBalance;
   return sorted.map((l) => {
     running = round2(running + sign * (l.debit - l.credit));
@@ -727,7 +736,10 @@ export function dashboard(db: Db, user: SessionUser, range: DateRange) {
       bank: round2(db.bank_accounts.filter((b) => b.active).reduce((s, b) => s + accountBalance(db, b.gl_account_id), 0)),
     },
     today: {
-      sales: round2(db.sale_invoices.filter((i) => i.status === "posted" && i.date === today && (!salesmanId || (i.salesman_id ?? db.parties.find((p) => p.id === i.party_id)?.salesman_id) === salesmanId)).reduce((s, i) => s + i.grand_total, 0)),
+      sales: round2(
+        db.sale_invoices.filter((i) => i.status === "posted" && i.date === today && (!salesmanId || (i.salesman_id ?? db.parties.find((p) => p.id === i.party_id)?.salesman_id) === salesmanId)).reduce((s, i) => s + i.grand_total, 0) -
+        db.sale_returns.filter((r) => r.status === "posted" && r.date === today).reduce((s, r) => s + r.total, 0),
+      ),
       collections: collectionsOn(today),
       purchases: round2(db.purchase_invoices.filter((i) => i.status === "posted" && i.date === today).reduce((s, i) => s + i.grand_total, 0)),
       expenses: round2(db.expenses.filter((e) => e.status === "posted" && e.date === today).reduce((s, e) => s + e.amount, 0)),

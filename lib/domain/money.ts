@@ -94,6 +94,13 @@ export function assertPeriodOpen(db: Db, date: string): void {
   }
 }
 
+/** Last calendar day of a YYYY-MM month, as YYYY-MM-DD. */
+export function monthEnd(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(last).padStart(2, "0")}`;
+}
+
 export function nowISO(): string {
   return new Date().toISOString();
 }
