@@ -350,6 +350,25 @@ sees only own salesman data where noted). Return plain JSON-able data.
   fields null when role lacks see_profit)
 - getChatHistory(userId)
 
+Implementation notes (as built):
+- lib/store.ts exports a `getStore()` Store object AND flat named read
+  functions (getSettings, listProducts, getSale, …) that pages import
+  directly. The flat functions accept an optional session user; when
+  omitted they resolve the session from the cookie themselves.
+- Paginated lists return {rows, total, page, pageSize}.
+- The flat getSettings() also includes `periods` (period-lock rows) so the
+  settings page can render locks without a second call.
+- Trial-balance rows carry flattened account_id/code/name/type next to the
+  nested `account`, plus a top-level `totals: {debit, credit}`.
+- Account/party ledger results expose the same array as both `lines` and
+  `rows`. getAccountLedger accepts an account id, an account code, or a
+  party id. getBalanceSheet accepts a date string or {asOf}.
+  getYearlyLedger defaults to the current FY when none is given.
+- ProductWithStock.avg_cost and .value are `number | null`: cost figures
+  are withheld (null) from roles without see_cost.
+- getChatHistory accepts a session user or a user-id string and returns
+  the signed-in user's own history.
+
 ## 8. Server actions (app/actions/*.ts; all check session + permission; return {ok:true,...}|{ok:false,error})
 
 - auth: loginAction(email,password), logoutAction()
@@ -395,6 +414,40 @@ interface SaleInput { date: string; party_id: string; salesman_id?: string|null;
 ```
 Rate omitted → price-level price. Purchase input analogous (+ supplier_bill_no/date, landed flag, additional_costs).
 
+Implementation notes (as built):
+- Actions return {ok:false, error, code?}; domain error codes pass through
+  (credit_limit, duplicate_bill, duplicate_cheque, negative_stock,
+  discount_limit, period_locked, unbalanced, overdraw, …) so the UI can
+  offer confirm flows.
+- Cancel actions accept an optional reason; when omitted the action layer
+  supplies "Cancelled by user" (the domain still requires a reason).
+- logoutAction is form-action compatible: it accepts optional FormData,
+  signs out, and redirects to /login.
+- createSaleAction/createPurchaseAction accept the typed input or an
+  untyped record built by the form; the domain validates everything.
+- Receipts and supplier payments accept mode 'cheque' with a cheque
+  object; cheque mode records a pending cheque and posts no GL. The store
+  returns {voucher, cheque} with one of them null.
+- transferAction accepts {from, to} objects or the flat
+  {from_type, from_bank_account_id, to_type, to_bank_account_id} shape.
+- stockAdjustmentAction accepts a single-product input or
+  {lines: [{product_id, qty_change, type, reason}]}; physicalCountAction
+  accepts counts or lines; openingStockAction lines accept qty_base or qty.
+- Cheque actions default dates to today: deposit(id, bankAccountId),
+  clear(id), bounce(id, charges) or (id, date, charges),
+  cancel(id, reason) or (id, date, reason), endorse(id, supplierId).
+- dayClosingAction accepts {date, counted}, {date, counted_cash}, or a
+  numeric counted value. regenerateSalaryAction accepts a salary id or
+  (employeeId, month). togglePeriodLockAction accepts (year, month,
+  locked) or an object. yearEndClosingAction accepts an FY string, an FY
+  start year, or {fy}.
+- savePartyAction accepts create-only opening_balance/opening_type and
+  posts the opening AR/AP against Capital. saveBankAccountAction accepts
+  opening_balance and posts Dr Bank / Cr Capital on create.
+- Settings/role actions normalize loose UI strings (credit_limit_mode,
+  permission modules, party/salesman/employee enums) into the typed
+  shapes before calling the store; the domain re-validates.
+
 ## 9. SQL (single file, idempotent)
 
 Tables mirror §6 types (snake_case). RLS ON everywhere: anon = no access;
@@ -417,6 +470,24 @@ Carton, Set), walk-in party, settings defaults, doc counters. Profiles
 link final step commented. Header: run instructions + env list
 (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 SUPABASE_SERVICE_ROLE_KEY). Starts with `reset role;`.
+
+Implementation notes (as built):
+- Extra RPCs beyond the list above, used by SupabaseStore: create_profile,
+  toggle_period_lock, year_end_closing, mark_cleared, add_advance,
+  pay_commission, log_chat. run_radar_checks and backup_export accept the
+  standard p_payload jsonb argument (defaulted) like every other RPC.
+- Actor resolution: RPCs prefer auth.uid(). Because the app calls RPCs
+  with the service-role key (which carries no end-user uid), the payload
+  also carries actor_id; it is honoured only when there is no auth.uid()
+  and the request is not a plain authenticated JWT (service-role claim or
+  direct SQL session). The profile must exist and be active either way.
+- Rule failures raise with the machine code in the exception DETAIL
+  (credit_limit, negative_stock, …); the store maps it to ActionResult.code.
+- Reversed vouchers keep status 'posted' with reversed_by set — exactly
+  like lib/domain — so balances include original + reversal (net zero).
+- sale_lines/purchase_lines carry a line_no column used to match replayed
+  movement COGS back to lines in order.
+- backup_restore keeps existing profiles so the admin login survives.
 
 ## 10. UI contract
 
