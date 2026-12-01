@@ -405,6 +405,7 @@ export type VoucherType =
 
 export interface Voucher {
   id: string;
+  seq?: number;
   number: string;
   type: VoucherType;
   date: string;
@@ -419,6 +420,7 @@ export interface Voucher {
 
 export interface GlLine {
   id: string;
+  seq?: number;
   voucher_id: string;
   date: string;
   account_id: string;

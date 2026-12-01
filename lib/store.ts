@@ -871,8 +871,10 @@ function numifyRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-async function fetchTable(sb: SupabaseClient, table: string): Promise<Record<string, unknown>[]> {
-  const { data, error } = await sb.from(table).select("*");
+async function fetchTable(sb: SupabaseClient, table: string, orderBy?: string): Promise<Record<string, unknown>[]> {
+  let q = sb.from(table).select("*");
+  if (orderBy) q = q.order(orderBy, { ascending: true });
+  const { data, error } = await q;
   if (error) throw new Error(`${table}: ${error.message}`);
   return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
 }
@@ -891,12 +893,12 @@ async function loadSupabaseDb(): Promise<Db> {
     fetchTable(sb, "settings"), fetchTable(sb, "roles"), fetchTable(sb, "profiles"),
     fetchTable(sb, "categories"), fetchTable(sb, "units"), fetchTable(sb, "products"),
     fetchTable(sb, "product_units"), fetchTable(sb, "price_history"),
-    fetchTable(sb, "stock_movements"), fetchTable(sb, "parties"),
+    fetchTable(sb, "stock_movements", "seq"), fetchTable(sb, "parties"),
     fetchTable(sb, "sale_invoices"), fetchTable(sb, "sale_lines"),
     fetchTable(sb, "sale_returns"), fetchTable(sb, "sale_return_lines"),
     fetchTable(sb, "purchase_invoices"), fetchTable(sb, "purchase_lines"),
     fetchTable(sb, "purchase_returns"), fetchTable(sb, "purchase_return_lines"),
-    fetchTable(sb, "accounts"), fetchTable(sb, "vouchers"), fetchTable(sb, "gl_lines"),
+    fetchTable(sb, "accounts"), fetchTable(sb, "vouchers", "seq"), fetchTable(sb, "gl_lines", "seq"),
     fetchTable(sb, "payment_allocations"), fetchTable(sb, "bank_accounts"),
     fetchTable(sb, "expenses"), fetchTable(sb, "day_closings"), fetchTable(sb, "cheques"),
     fetchTable(sb, "cheque_events"), fetchTable(sb, "employees"),

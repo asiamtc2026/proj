@@ -148,6 +148,7 @@ export function postVoucher(
   }
   const voucher: Voucher = {
     id: newId(),
+    seq: db.vouchers.reduce((m, v) => Math.max(m, v.seq ?? 0), 0) + 1,
     number: opts.number ?? nextNumber(db, voucherCounterType(opts.type), opts.date),
     type: opts.type,
     date: opts.date,
@@ -160,9 +161,11 @@ export function postVoucher(
     salesman_id: opts.salesman_id ?? null,
   };
   db.vouchers.push(voucher);
+  let lineSeq = db.gl_lines.reduce((m, l) => Math.max(m, l.seq ?? 0), 0);
   for (const l of lines) {
     const gl: GlLine = {
       id: newId(),
+      seq: ++lineSeq,
       voucher_id: voucher.id,
       date: opts.date,
       account_id: l.account_id,
