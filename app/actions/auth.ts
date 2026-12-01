@@ -17,7 +17,8 @@ export async function loginAction(
 }
 
 /** Form-action friendly: usable directly as <form action={logoutAction}>. */
-export async function logoutAction(_formData?: FormData): Promise<void> {
+export async function logoutAction(formData?: FormData): Promise<void> {
+  void formData;
   await signOut();
   redirect("/login");
 }

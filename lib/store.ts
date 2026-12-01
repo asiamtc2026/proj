@@ -785,7 +785,7 @@ abstract class BaseStore implements Store {
   bounceCheque(user: SessionUser, id: string, date: string, charges?: number) { return this.mutate((db) => doc.bounceCheque(db, user, id, date, charges)); }
   cancelCheque(user: SessionUser, id: string, date: string, reason?: string) { return this.mutate((db) => doc.cancelCheque(db, user, id, date, reason)); }
   endorseCheque(user: SessionUser, id: string, supplierId: string, allocations?: { invoice_id: string; amount: number }[], date?: string) { return this.mutate((db) => doc.endorseCheque(db, user, id, supplierId, allocations, date)); }
-  runRadarChecks(_user: SessionUser) { return this.mutate((db) => runRadarChecks(db)); }
+  runRadarChecks(user: SessionUser) { void user; return this.mutate((db) => runRadarChecks(db)); }
   markAlertRead(user: SessionUser, alertId: string) { return this.mutate((db) => markAlertRead(db, user, alertId)); }
   snoozeAlert(user: SessionUser, alertId: string, until: string) { return this.mutate((db) => snoozeAlert(db, user, alertId, until)); }
   askChat(user: SessionUser, question: string) {

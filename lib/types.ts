@@ -703,7 +703,7 @@ export interface Db {
 // Action inputs & results
 // ---------------------------------------------------------------------------
 
-export type ActionResult<T extends object = {}> =
+export type ActionResult<T extends object = object> =
   | ({ ok: true } & T)
   | { ok: false; error: string; code?: string };
 

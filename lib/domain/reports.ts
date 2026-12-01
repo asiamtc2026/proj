@@ -7,7 +7,6 @@ import type {
   Db,
   GlLine,
   LedgerLineView,
-  Party,
   SessionUser,
 } from "../types";
 import { addDays, daysBetween, todayPKT } from "../format";
