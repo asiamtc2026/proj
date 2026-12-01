@@ -322,7 +322,7 @@ async function main() {
         party_id: dealerB.id,
         salesman_id: s1.id,
         lines: [{ product_id: dinner.id, qty: 700, unit_id: piece.id }],
-      }), "credit_limit");
+      }), "credit_limit_blocked");
     st = await stockOf(dinner.id);
     check("Credit-blocked sale changed no stock", st.qty, 756);
 

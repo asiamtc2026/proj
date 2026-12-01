@@ -42,6 +42,7 @@ import {
   assertDate,
   assertNonNegative,
   assertPeriodOpen,
+  monthEnd,
   assertPositive,
   fail,
   fyLabel,
@@ -1095,7 +1096,7 @@ export function createSale(
     const balanceAfter = round2(partyReceivable(db, party.id) + grandTotal - paidCash - paidBank);
     if (balanceAfter > party.credit_limit) {
       const msg = `Credit limit exceeded for ${party.name}: balance would be ${balanceAfter.toFixed(2)} against a limit of ${party.credit_limit.toFixed(2)}.`;
-      if (db.settings.credit_limit_mode === "block") fail(msg, "credit_limit");
+      if (db.settings.credit_limit_mode === "block") fail(msg, "credit_limit_blocked");
       if (!input.confirm_credit) fail(msg, "credit_limit");
       warnings.push(msg);
     }
@@ -2403,7 +2404,7 @@ export function generateSalary(
   if (!employee) fail("Employee not found.");
   if (db.salaries.some((s) => s.employee_id === employeeId && s.month === month))
     fail(`Salary for ${employee.name} (${month}) is already generated. Use regenerate.`, "salary_exists");
-  const date = opts.date ?? `${month}-28`;
+  const date = opts.date ?? monthEnd(month);
   assertPeriodOpen(db, date);
   const calc = computeSalary(db, employee, month, round2(opts.overtime ?? 0));
   const salary: Salary = {
@@ -2459,7 +2460,7 @@ export function regenerateSalary(db: Db, user: SessionUser, salaryId: string, op
   if (salary.status === "paid") fail("A paid salary cannot be regenerated.");
   const employee = db.employees.find((e) => e.id === salary.employee_id);
   if (!employee) fail("Employee not found.");
-  const reversalDate = reversalDateFor(`${salary.month}-28`);
+  const reversalDate = reversalDateFor(monthEnd(salary.month));
   assertPeriodOpen(db, reversalDate);
   if (salary.voucher_id) {
     const v = db.vouchers.find((x) => x.id === salary.voucher_id);

@@ -201,7 +201,7 @@ do $$ declare v_detail text; begin
     raise exception 'FAIL credit limit: sale was not blocked';
   exception when others then
     get stacked diagnostics v_detail = pg_exception_detail;
-    if v_detail <> 'credit_limit' then raise exception 'FAIL credit limit: wrong code %', v_detail; end if;
+    if v_detail <> 'credit_limit_blocked' then raise exception 'FAIL credit limit: wrong code %', v_detail; end if;
     raise notice 'PASS Rule: credit limit blocks';
   end;
 end $$;
