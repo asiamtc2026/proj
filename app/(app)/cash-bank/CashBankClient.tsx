@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -50,7 +51,6 @@ export default function CashBankClient(props: {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [receiveOpen, setReceiveOpen] = useState(() => searchParams.get("action") === "receive" && props.canAdd);
   const [payOpen, setPayOpen] = useState(() => searchParams.get("action") === "pay" && props.canAdd);
@@ -64,7 +64,6 @@ export default function CashBankClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -98,10 +97,10 @@ export default function CashBankClient(props: {
 
   const quickBar = (
     <div className="quick-actions" style={{ marginBottom: 12 }}>
-      {props.canAdd && <button type="button" className="btn btn-primary" onClick={() => setReceiveOpen(true)}>Receive Payment</button>}
-      {props.canAdd && <button type="button" className="btn" onClick={() => setPayOpen(true)}>Pay Supplier</button>}
-      {props.canAdd && <button type="button" className="btn" onClick={() => setExpenseOpen(true)}>Add Expense</button>}
-      {props.canAdd && <button type="button" className="btn" onClick={() => setTransferOpen(true)}>Transfer Cash/Bank</button>}
+      {props.canAdd && <button type="button" className="btn btn-primary" onClick={() => setReceiveOpen(true)}>+ Receive Payment</button>}
+      {props.canAdd && <button type="button" className="btn" onClick={() => setPayOpen(true)}>+ Pay Supplier</button>}
+      {props.canAdd && <button type="button" className="btn" onClick={() => setExpenseOpen(true)}>+ Add Expense</button>}
+      {props.canAdd && <button type="button" className="btn" onClick={() => setTransferOpen(true)}>+ Transfer Cash/Bank</button>}
     </div>
   );
 
@@ -116,7 +115,7 @@ export default function CashBankClient(props: {
         pending={props.pendingSales}
         presetParty={presetParty}
         onClose={() => setReceiveOpen(false)}
-        onSaved={() => { setReceiveOpen(false); setSuccess("Payment received."); router.refresh(); }}
+        onSaved={() => { setReceiveOpen(false); toast("Payment received."); router.refresh(); }}
       />
       <PaymentModal
         open={payOpen}
@@ -127,20 +126,20 @@ export default function CashBankClient(props: {
         pending={props.purchases.filter((r) => s(r.status) !== "cancelled" && n(r.pending ?? n(r.grand_total) - n(r.paid_amount)) > 0)}
         presetParty={presetParty}
         onClose={() => setPayOpen(false)}
-        onSaved={() => { setPayOpen(false); setSuccess("Supplier payment recorded."); router.refresh(); }}
+        onSaved={() => { setPayOpen(false); toast("Supplier payment recorded."); router.refresh(); }}
       />
       <ExpenseModal
         open={expenseOpen}
         heads={props.expenseHeads}
         banks={bankOptions}
         onClose={() => setExpenseOpen(false)}
-        onSaved={() => { setExpenseOpen(false); setSuccess("Expense saved."); router.refresh(); }}
+        onSaved={() => { setExpenseOpen(false); toast("Expense saved."); router.refresh(); }}
       />
       <TransferModal
         open={transferOpen}
         banks={bankOptions}
         onClose={() => setTransferOpen(false)}
-        onSaved={() => { setTransferOpen(false); setSuccess("Transfer posted."); router.refresh(); }}
+        onSaved={() => { setTransferOpen(false); toast("Transfer posted."); router.refresh(); }}
       />
     </>
   );
@@ -174,7 +173,7 @@ export default function CashBankClient(props: {
           </div>
           <DataTable rows={props.bankBook} columns={bookCols} exportName="bank-book" canExport={props.canExport} emptyText="No bank entries in this period." />
         </div>
-        <BankModal open={bankOpen} onClose={() => setBankOpen(false)} onSaved={() => { setBankOpen(false); setSuccess("Bank account saved."); router.refresh(); }} />
+        <BankModal open={bankOpen} onClose={() => setBankOpen(false)} onSaved={() => { setBankOpen(false); toast("Bank account saved."); router.refresh(); }} />
         {modals}
       </div>
     );
@@ -247,7 +246,7 @@ export default function CashBankClient(props: {
             setBusy(true);
             const res = (await cancelExpenseAction(s(cancelExpenseTarget.id), cancelExpenseReason.trim())) as unknown as ActionResult;
             setBusy(false);
-            if (res.ok) { setSuccess("Expense cancelled."); setCancelExpenseTarget(null); setCancelExpenseReason(""); router.refresh(); }
+            if (res.ok) { toast("Expense cancelled."); setCancelExpenseTarget(null); setCancelExpenseReason(""); router.refresh(); }
             else setError(errText(res, "Could not cancel the expense."));
           }}
         />
@@ -350,7 +349,14 @@ export default function CashBankClient(props: {
           <StatCard label="Difference" value={countedSaved === null ? "—" : `Rs ${fmtMoney(countedSaved - systemCash)}`} tone={countedSaved !== null && countedSaved !== systemCash ? "red" : "green"} />
           <StatCard label="Status" value={locked ? "Locked" : "Open"} />
         </div>
-        <DayClosingForm date={props.closeDate} locked={locked} isAdmin={props.isAdmin} onSaved={() => { setSuccess("Day closing saved."); router.refresh(); }} />
+        <DayClosingSection
+          date={props.closeDate}
+          locked={locked}
+          isAdmin={props.isAdmin}
+          systemCash={systemCash}
+          countedSaved={countedSaved}
+          onSaved={() => { toast("Day closing saved."); router.refresh(); }}
+        />
         {modals}
       </div>
     );
@@ -748,30 +754,47 @@ function BankModal({ open, onClose, onSaved }: { open: boolean; onClose: () => v
   );
 }
 
-function DayClosingForm({ date, locked, isAdmin, onSaved }: { date: string; locked: boolean; isAdmin: boolean; onSaved: () => void }) {
-  const [counted, setCounted] = useState("");
+function DayClosingSection({ date, locked, isAdmin, systemCash, countedSaved, onSaved }: { date: string; locked: boolean; isAdmin: boolean; systemCash: number; countedSaved: number | null; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [counted, setCounted] = useState(countedSaved === null ? "" : String(countedSaved));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (locked && !isAdmin) return <p className="note">This day is locked. Only Admin can change it.</p>;
+  const diff = counted === "" ? null : Number(counted) - systemCash;
   return (
     <div>
-      {error && <div className="error">{error}</div>}
-      <div className="filter-bar">
-        <FormField label="Counted Cash (Rs)"><input type="number" min="0" step="0.01" value={counted} onChange={(e) => setCounted(e.target.value)} /></FormField>
-        <button
-          type="button" className="btn btn-primary" disabled={busy || counted === ""}
-          onClick={async () => {
-            setBusy(true); setError(null);
-            const res = (await dayClosingAction({ date, counted: Number(counted) })) as unknown as ActionResult;
-            setBusy(false);
-            if (res.ok) onSaved();
-            else setError(errText(res, "Could not save day closing."));
-          }}
-        >
-          {busy ? "Saving…" : "Save Day Closing & Lock"}
+      <div className="toolbar" style={{ marginTop: 12 }}>
+        <button type="button" className="btn btn-primary" onClick={() => { setCounted(countedSaved === null ? "" : String(countedSaved)); setError(null); setOpen(true); }}>
+          {locked ? "Re-close Day" : "Close Day — Count Cash"}
         </button>
+        <span className="note">Count the physical cash, enter it, and the day locks.</span>
       </div>
-      <p className="note">Saving locks the cash book for this date. Differences stay visible above.</p>
+      <Modal open={open} onClose={() => setOpen(false)} title={`Day Closing — ${fmtDate(date)}`}>
+        {error && <div className="error">{error}</div>}
+        <div className="stat-grid" style={{ marginBottom: 12 }}>
+          <StatCard label="System Cash" value={`Rs ${fmtMoney(systemCash)}`} />
+          <StatCard label="Difference" value={diff === null ? "—" : `Rs ${fmtMoney(diff)}`} tone={diff !== null && diff !== 0 ? "red" : "green"} />
+        </div>
+        <FormField label="Counted Cash (Rs)" required hint="Physical cash counted in hand for this date">
+          <input type="number" min="0" step="0.01" value={counted} onChange={(e) => setCounted(e.target.value)} />
+        </FormField>
+        <p className="note">Saving locks the cash book for this date. Any difference stays visible on the Day Closing page.</p>
+        <div className="modal-foot">
+          <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
+          <button
+            type="button" className="btn btn-primary" disabled={busy || counted === ""}
+            onClick={async () => {
+              setBusy(true); setError(null);
+              const res = (await dayClosingAction({ date, counted: Number(counted) })) as unknown as ActionResult;
+              setBusy(false);
+              if (res.ok) { setOpen(false); onSaved(); }
+              else setError(errText(res, "Could not save day closing."));
+            }}
+          >
+            {busy ? "Saving…" : "Save Day Closing & Lock"}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

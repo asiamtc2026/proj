@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -47,7 +48,6 @@ export default function EmployeesClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [empOpen, setEmpOpen] = useState(false);
   const [form, setForm] = useState<Rec>(emptyEmployee());
@@ -56,7 +56,6 @@ export default function EmployeesClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
   const bankOptions: BankOption[] = props.banks.map((b) => ({ id: s(b.id), bank_name: s(b.bank_name), account_title: s(b.account_title), account_no: s(b.account_no) }));
@@ -90,7 +89,7 @@ export default function EmployeesClient(props: {
       salesman_id: s(form.salesman_id) || null,
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Employee saved."); setEmpOpen(false); router.refresh(); }
+    if (res.ok) { toast("Employee saved."); setEmpOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save the employee."));
   };
 
@@ -261,8 +260,8 @@ function AttendanceTab(props: {
   const [date, setDate] = useState(todayISO());
   const [entries, setEntries] = useState<Record<string, { status: string; remarks: string }>>({});
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const getEntry = (id: string) => entries[id] ?? { status: "present", remarks: "" };
 
@@ -276,7 +275,7 @@ function AttendanceTab(props: {
     }));
     const res = (await markAttendanceAction(list)) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess(`Attendance saved for ${fmtDate(date)}.`); router.refresh(); }
+    if (res.ok) { setOpen(false); toast(`Attendance saved for ${fmtDate(date)}.`); router.refresh(); }
     else setError(errText(res, "Could not save attendance."));
   };
 
@@ -289,43 +288,56 @@ function AttendanceTab(props: {
     <div>
       <div className="card">
         {props.banners}
-        {error && <div className="error">{error}</div>}
-        {success && <div className="success">{success}</div>}
-        <h2>Mark Attendance (bulk)</h2>
-        <div className="filter-bar">
-          <FormField label="Date"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
-          <button type="button" className="btn btn-small" onClick={() => setEntries(Object.fromEntries(props.activeEmployees.map((e) => [s(e.id), { status: "present", remarks: "" }])))}>Mark all Present</button>
-          <button type="button" className="btn btn-primary" disabled={busy || !props.canAdd} onClick={submit}>{busy ? "Saving…" : "Save Attendance"}</button>
+        <div className="toolbar">
+          <h2 style={{ margin: 0 }}>Mark Attendance</h2>
+          <div className="spacer">
+            <button type="button" className="btn btn-primary" disabled={!props.canAdd || props.activeEmployees.length === 0} onClick={() => { setError(null); setOpen(true); }}>
+              + Mark Attendance
+            </button>
+          </div>
         </div>
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead><tr><th>Employee</th><th>Status</th><th>Remarks</th></tr></thead>
-            <tbody>
-              {props.activeEmployees.map((e) => (
-                <tr key={s(e.id)}>
-                  <td>{s(e.name)} <span className="muted">({s(e.code)})</span></td>
-                  <td>
-                    <select
-                      className="inp" style={{ width: "auto" }}
-                      value={getEntry(s(e.id)).status}
-                      onChange={(ev) => setEntries({ ...entries, [s(e.id)]: { ...getEntry(s(e.id)), status: ev.target.value } })}
-                    >
-                      {ATT_STATUSES.map((st) => <option key={st} value={st}>{st.replace("_", " ")}</option>)}
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      className="inp" value={getEntry(s(e.id)).remarks}
-                      onChange={(ev) => setEntries({ ...entries, [s(e.id)]: { ...getEntry(s(e.id)), remarks: ev.target.value } })}
-                      aria-label="Remarks"
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <p className="note">Mark the whole team for a date in one go. The monthly sheet below updates after saving.</p>
         {props.activeEmployees.length === 0 && <EmptyState text="No active employees. Add employees first." />}
+        <Modal open={open} onClose={() => setOpen(false)} title="Mark Attendance" size="wide">
+          {error && <div className="error">{error}</div>}
+          <div className="filter-bar">
+            <FormField label="Date"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
+            <button type="button" className="btn btn-small" onClick={() => setEntries(Object.fromEntries(props.activeEmployees.map((e) => [s(e.id), { status: "present", remarks: "" }])))}>Mark all Present</button>
+            <button type="button" className="btn btn-small" onClick={() => setEntries(Object.fromEntries(props.activeEmployees.map((e) => [s(e.id), { status: "absent", remarks: "" }])))}>Mark all Absent</button>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>Employee</th><th>Status</th><th>Remarks</th></tr></thead>
+              <tbody>
+                {props.activeEmployees.map((e) => (
+                  <tr key={s(e.id)}>
+                    <td>{s(e.name)} <span className="muted">({s(e.code)})</span></td>
+                    <td>
+                      <select
+                        className="inp" style={{ width: "auto" }}
+                        value={getEntry(s(e.id)).status}
+                        onChange={(ev) => setEntries({ ...entries, [s(e.id)]: { ...getEntry(s(e.id)), status: ev.target.value } })}
+                      >
+                        {ATT_STATUSES.map((st) => <option key={st} value={st}>{st.replace("_", " ")}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        className="inp" value={getEntry(s(e.id)).remarks}
+                        onChange={(ev) => setEntries({ ...entries, [s(e.id)]: { ...getEntry(s(e.id)), remarks: ev.target.value } })}
+                        aria-label="Remarks"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
+            <button type="button" className="btn btn-primary" disabled={busy || !props.canAdd} onClick={submit}>{busy ? "Saving…" : "Save Attendance"}</button>
+          </div>
+        </Modal>
       </div>
 
       <div className="card">
@@ -399,7 +411,6 @@ function SalaryTab(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [genTarget, setGenTarget] = useState<Rec | null>(null);
   const [overtime, setOvertime] = useState("0");
@@ -414,7 +425,7 @@ function SalaryTab(props: {
     setBusy(true); setError(null);
     const res = (await generateSalaryAction(s(emp.id), props.month, { overtime: Number(overtime) || 0 })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess(`Salary generated for ${s(emp.name)}.`); setGenTarget(null); router.refresh(); }
+    if (res.ok) { toast(`Salary generated for ${s(emp.name)}.`); setGenTarget(null); router.refresh(); }
     else setError(errText(res, "Could not generate salary."));
   };
 
@@ -423,7 +434,7 @@ function SalaryTab(props: {
     setBusy(true); setError(null);
     const res = (await regenerateSalaryAction(s(regenTarget.id), { overtime: Number(overtime) || 0 })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess(`Salary regenerated for ${props.empName(regenTarget.employee_id)}.`); setRegenTarget(null); router.refresh(); }
+    if (res.ok) { toast(`Salary regenerated for ${props.empName(regenTarget.employee_id)}.`); setRegenTarget(null); router.refresh(); }
     else setError(errText(res, "Could not regenerate salary."));
   };
 
@@ -459,7 +470,6 @@ function SalaryTab(props: {
     <div className="card">
       {props.banners}
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>Salary — {monthLabel(props.month)}</h2>
         <div className="spacer">
@@ -536,7 +546,7 @@ function SalaryTab(props: {
               setBusy(true); setError(null);
               const res = (await paySalaryAction(s(payTarget.id), payMode, payMode === "bank" ? payBank : undefined)) as unknown as ActionResult;
               setBusy(false);
-              if (res.ok) { setSuccess("Salary paid."); setPayTarget(null); router.refresh(); }
+              if (res.ok) { toast("Salary paid."); setPayTarget(null); router.refresh(); }
               else setError(errText(res, "Could not pay salary."));
             }}
           >
@@ -563,7 +573,6 @@ function AdvancesTab(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ date: todayISO(), amount: "", installment: "", mode: "cash", bank_account_id: "", remarks: "" });
@@ -583,7 +592,6 @@ function AdvancesTab(props: {
     <div className="card">
       {props.banners}
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>Employee Advances / Loans</h2>
         <div className="spacer">
@@ -634,7 +642,7 @@ function AdvancesTab(props: {
                 remarks: form.remarks || undefined,
               })) as unknown as ActionResult;
               setBusy(false);
-              if (res.ok) { setSuccess("Advance given."); setOpen(false); router.refresh(); }
+              if (res.ok) { toast("Advance given."); setOpen(false); router.refresh(); }
               else setError(errText(res, "Could not give the advance."));
             }}
           >

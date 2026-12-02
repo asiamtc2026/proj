@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -37,10 +38,11 @@ export default function RecoveryClient(props: {
   canExport: boolean;
 }) {
   const router = useRouter();
-  const [success, setSuccess] = useState<string | null>(null);
   const [reminderParty, setReminderParty] = useState<Rec | null>(null);
   const [fuOpen, setFuOpen] = useState(false);
   const [fuParty, setFuParty] = useState("");
+  const [recvOpen, setRecvOpen] = useState(Boolean(props.partyId));
+  const [recvParty, setRecvParty] = useState(props.partyId);
 
   const partyName = (id: unknown) => s(props.parties.find((p) => s(p.id) === s(id))?.name) || s(id);
   const salesmanName = (id: unknown) => s(props.salesmen.find((x) => s(x.id) === s(id))?.name) || "—";
@@ -101,25 +103,39 @@ export default function RecoveryClient(props: {
       parties={customers}
       presetParty={fuParty}
       onClose={() => setFuOpen(false)}
-      onSaved={() => { setFuOpen(false); setSuccess("Follow-up added."); router.refresh(); }}
+      onSaved={() => { setFuOpen(false); toast("Follow-up added."); router.refresh(); }}
     />
   );
 
   if (props.tab === "receive") {
     return (
       <div className="card">
-        {success && <div className="success">{success}</div>}
         <h2>Receive Payment</h2>
-        <p className="note">Payments allocate oldest-invoice-first unless you allocate manually in Cash &amp; Bank. Amount above pending is saved as advance. Cheque payments stay pending until the cheque clears.</p>
-        <ReceiveForm
-          parties={customers}
-          banks={bankOptions}
-          salesmen={props.salesmen}
-          pending={props.pending}
-          presetParty={props.partyId}
-          canAdd={props.canAdd}
-          onSaved={() => { setSuccess("Payment received."); router.refresh(); }}
-        />
+        <p className="note">Payments allocate oldest-invoice-first unless you allocate manually. Amount above pending is saved as advance. Cheque payments stay pending until the cheque clears.</p>
+        <div className="stat-grid" style={{ marginTop: 12 }}>
+          <StatCard label="Total Receivable" value={`Rs ${fmtMoney(totals.total)}`} tone="amber" />
+          <StatCard label="Overdue" value={`Rs ${fmtMoney(totals.overdue)}`} tone="red" />
+          <StatCard label="Pending Invoices" value={String(props.pending.length)} tone="blue" />
+        </div>
+        <div className="toolbar">
+          <button type="button" className="btn btn-primary" disabled={!props.canAdd} onClick={() => { setRecvParty(""); setRecvOpen(true); }}>
+            + Receive Payment
+          </button>
+          <Link className="btn" href="/cash-bank?tab=receipts">View Receipts</Link>
+        </div>
+        <Modal open={recvOpen} onClose={() => setRecvOpen(false)} title="Receive Payment" size="wide">
+          <ReceiveForm
+            key={recvParty || "new"}
+            parties={customers}
+            banks={bankOptions}
+            salesmen={props.salesmen}
+            pending={props.pending}
+            presetParty={recvParty}
+            canAdd={props.canAdd}
+            onClose={() => setRecvOpen(false)}
+            onSaved={() => { setRecvOpen(false); toast("Payment received."); router.refresh(); }}
+          />
+        </Modal>
         {reminderModal}
         {followUpModal}
       </div>
@@ -152,7 +168,6 @@ export default function RecoveryClient(props: {
     ];
     return (
       <div>
-        {success && <div className="success">{success}</div>}
         <div className="card">
             <div className="toolbar">
             <h2 style={{ margin: 0 }}>Who to Call / Visit Today</h2>
@@ -223,7 +238,6 @@ export default function RecoveryClient(props: {
 
   return (
     <div className="card">
-      {success && <div className="success">{success}</div>}
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>Pending Payments (Invoice-wise)</h2>
         <div className="spacer">
@@ -262,7 +276,7 @@ export default function RecoveryClient(props: {
 }
 
 function ReceiveForm({
-  parties, banks, salesmen, pending, presetParty, canAdd, onSaved,
+  parties, banks, salesmen, pending, presetParty, canAdd, onSaved, onClose,
 }: {
   parties: PartyOption[];
   banks: BankOption[];
@@ -271,6 +285,7 @@ function ReceiveForm({
   presetParty: string;
   canAdd: boolean;
   onSaved: () => void;
+  onClose: () => void;
 }) {
   const [date, setDate] = useState(todayISO());
   const [partyId, setPartyId] = useState(presetParty);
@@ -413,9 +428,10 @@ function ReceiveForm({
           </div>
         </>
       )}
-      <div className="modal-foot" style={{ justifyContent: "flex-start" }}>
+      <div className="modal-foot">
+        <Link className="btn spacer" href="/cash-bank?tab=receipts">View Receipts</Link>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy || !canAdd || advance < 0} onClick={() => submit()}>{busy ? "Saving…" : "Save Receipt"}</button>
-        <Link className="btn" href="/cash-bank?tab=receipts">View Receipts</Link>
       </div>
       <ConfirmDialog
         open={confirmDupCheque}
