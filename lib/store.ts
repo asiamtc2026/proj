@@ -12,6 +12,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { promises as fs } from "fs";
 import path from "path";
+import { cache } from "react";
 import { randomUUID, scryptSync } from "crypto";
 import type {
   Account,
@@ -879,7 +880,10 @@ async function fetchTable(sb: SupabaseClient, table: string, orderBy?: string): 
   return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
 }
 
-async function loadSupabaseDb(): Promise<Db> {
+// Memoized per request for reads: layout, page and actions in one request
+// share a single snapshot instead of each re-fetching all 38 tables (which
+// also keeps concurrent load on the database pooler low).
+async function loadSupabaseDbFresh(): Promise<Db> {
   const sb = supabaseAdmin();
   const [
     settingsRows, roles, users, categories, units, products, productUnits,
@@ -968,6 +972,10 @@ async function loadSupabaseDb(): Promise<Db> {
   };
 }
 
+// Per-request memoized snapshot for READS (layout + page + actions share
+// one fetch of all 38 tables). Post-write reads must bypass this cache.
+const loadSupabaseDb = cache(loadSupabaseDbFresh);
+
 interface RpcResult {
   id?: string;
   number?: string;
@@ -994,7 +1002,7 @@ class SupabaseStore extends BaseStore {
   // public mutation below maps to its RPC. mutate() exists only for the
   // few snapshot-safe operations (backup export read, chat logging).
   protected async mutate<T>(fn: (db: Db) => T): Promise<T> {
-    const db = await loadSupabaseDb();
+    const db = await loadSupabaseDbFresh();
     return fn(structuredClone(db) as Db);
   }
 
@@ -1005,7 +1013,7 @@ class SupabaseStore extends BaseStore {
     pick: (db: Db, result: RpcResult) => T,
   ): Promise<T> {
     const result = await callRpc(name, { ...payload, actor_id: user.id });
-    const db = await loadSupabaseDb();
+    const db = await loadSupabaseDbFresh();
     return pick(db, result);
   }
 
