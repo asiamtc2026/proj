@@ -112,6 +112,8 @@ export function PrintShell({
   return (
     <div className={thermal ? "print-sheet thermal-sheet thermal-page" : "print-sheet"}>
       <div className="print-head">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="print-logo" src="/logo-mark.png" alt="" />
         <div className="co">{companyName}</div>
         <div className="sub">Trading Management Software</div>
         <div style={{ fontWeight: 700, marginTop: 4 }}>{title}</div>

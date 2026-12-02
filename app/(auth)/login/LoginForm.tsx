@@ -49,8 +49,8 @@ export default function LoginForm({ demo }: { demo: boolean }) {
   return (
     <div className="login-card">
       <div className="login-brand">
-        <div className="logo-mark">Y</div>
-        <h1 style={{ fontSize: 20 }}>Younis Melamine</h1>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="login-logo" src="/logo-full.png" alt="Younis Melamine Trading Company" />
         <div className="note">Trading Management Software — sign in to continue</div>
       </div>
       {demo && <div className="warning-box">Demo mode — local data. Use a demo account below (password: demo1234).</div>}

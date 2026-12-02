@@ -80,8 +80,12 @@ export default function Shell({
   const nav = (
     <>
       <div className="sidebar-brand">
-        {companyName}
-        <span className="sub">Trading Management Software</span>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="brand-logo" src="/logo-mark-light.png" alt="" />
+        <span className="brand-text">
+          {companyName}
+          <span className="sub">Trading Management Software</span>
+        </span>
       </div>
       {NAV.map((group) => {
         const items = group.items.filter((i) => can(user, i.module, "view"));
@@ -120,6 +124,8 @@ export default function Shell({
               <path d="M4 7h16M4 12h16M4 17h16" />
             </svg>
           </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="topbar-logo" src="/logo-mark.png" alt="" />
           <span className="company">{companyName}</span>
           <div className="topbar-right">
             <Link href="/radar" prefetch={false} className="icon-btn" aria-label="Alerts" title="Business Radar alerts">
