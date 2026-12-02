@@ -32,10 +32,21 @@ export default function LoginForm({ demo }: { demo: boolean }) {
         setBusy(false);
         return;
       }
+      try { sessionStorage.removeItem("ym-login-reloaded"); } catch { /* ignore */ }
       router.push("/dashboard");
       router.refresh();
     } catch {
-      setError("Login failed. Please try again.");
+      // A thrown action call usually means this page's JS is from an older
+      // deployment (server action IDs changed). Reload once to fetch the
+      // current deployment's JS; if it still fails, show the error.
+      try {
+        if (!sessionStorage.getItem("ym-login-reloaded")) {
+          sessionStorage.setItem("ym-login-reloaded", "1");
+          window.location.reload();
+          return;
+        }
+      } catch { /* ignore */ }
+      setError("Login failed. Please reload the page and try again.");
       setBusy(false);
     }
   }
