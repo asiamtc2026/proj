@@ -32,7 +32,7 @@ export function StatCard({
     </>
   );
   const cls = `stat-card ${tone}`.trim();
-  if (href) return <Link href={href} className={cls}>{inner}</Link>;
+  if (href) return <Link href={href} prefetch={false} className={cls}>{inner}</Link>;
   return <div className={cls}>{inner}</div>;
 }
 
@@ -75,7 +75,7 @@ export function Tabs({
   return (
     <nav className="tabs" aria-label="Tabs">
       {tabs.map((t) => (
-        <Link key={t.key} href={qs(t.key)} className={t.key === active ? "tab active" : "tab"}>
+        <Link key={t.key} href={qs(t.key)} prefetch={false} className={t.key === active ? "tab active" : "tab"}>
           {t.label}
         </Link>
       ))}

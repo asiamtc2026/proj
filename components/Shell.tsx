@@ -59,7 +59,7 @@ export default function Shell({
           <div key={group.group}>
             <div className="nav-group-label">{group.group}</div>
             {items.map((i) => (
-              <Link key={i.href} href={i.href} className={isActive(i.href) ? "nav-link active" : "nav-link"} onClick={() => setDrawer(false)}>
+              <Link key={i.href} href={i.href} prefetch={false} className={isActive(i.href) ? "nav-link active" : "nav-link"} onClick={() => setDrawer(false)}>
                 {i.label}
               </Link>
             ))}
@@ -68,7 +68,7 @@ export default function Shell({
       })}
       <div className="sidebar-bottom">
         {NAV_BOTTOM.filter((i) => can(user, i.module, "view")).map((i) => (
-          <Link key={i.href} href={i.href} className={isActive(i.href) ? "nav-link active" : "nav-link"} onClick={() => setDrawer(false)}>
+          <Link key={i.href} href={i.href} prefetch={false} className={isActive(i.href) ? "nav-link active" : "nav-link"} onClick={() => setDrawer(false)}>
             {i.label}
           </Link>
         ))}
@@ -85,7 +85,7 @@ export default function Shell({
           <button type="button" className="icon-btn menu-btn" onClick={() => setDrawer(true)} aria-label="Open menu">☰</button>
           <span className="company">{companyName}</span>
           <div className="topbar-right">
-            <Link href="/radar" className="icon-btn" aria-label="Alerts" title="Business Radar alerts">
+            <Link href="/radar" prefetch={false} className="icon-btn" aria-label="Alerts" title="Business Radar alerts">
               🔔
               {alertCount > 0 && <span className="bell-count">{alertCount > 99 ? "99+" : alertCount}</span>}
             </Link>
