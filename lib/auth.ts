@@ -55,11 +55,24 @@ function toSessionUser(
 }
 
 /** Current session user, memoized per request. Null when signed out. */
+
+// Short-lived in-process session cache (Supabase mode). Once a token
+// resolves to a user, consecutive requests within the TTL get the same
+// answer without touching the database. This keeps /login and /dashboard
+// from bounce-looping when a database call fails transiently under load:
+// their redirects depend on this answer, so it must be stable, not flappy.
+// Trade-off: profile deactivation or a role change takes up to the TTL to
+// apply on a warm instance (sign-out clears the entry immediately).
+const SESSION_CACHE_TTL_MS = 15_000;
+const sessionCache = new Map<string, { user: SessionUser; exp: number }>();
+
 export const getSession = cache(async function getSession(): Promise<SessionUser | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
   if (isSupabaseConfigured()) {
+    const cached = sessionCache.get(token);
+    if (cached && cached.exp > Date.now()) return cached.user;
     const sb = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -72,17 +85,39 @@ export const getSession = cache(async function getSession(): Promise<SessionUser
       process.env.SUPABASE_SERVICE_ROLE_KEY!,
       { auth: { persistSession: false } },
     );
-    const { data: profile } = await admin
-      .from("profiles")
-      .select("*")
-      .eq("id", data.user.id)
-      .maybeSingle();
-    if (!profile || !(profile as { active: boolean }).active) return null;
-    const { data: roles } = await admin.from("roles").select("*");
-    return toSessionUser(
-      profile as { id: string; email: string; display_name: string; role_id: string; salesman_id: string | null },
-      (roles ?? []) as Role[],
-    );
+    // One embedded query (profile + its role) with jittered retries: a
+    // transient database failure must not flip a signed-in user to
+    // "signed out". Only a confirmed missing/inactive profile returns null.
+    type ProfileRow = {
+      id: string; email: string; display_name: string; role_id: string;
+      salesman_id: string | null; active: boolean; roles: Role | null;
+    };
+    let profile: ProfileRow | null = null;
+    let resolved = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data: row, error: qError } = await admin
+        .from("profiles")
+        .select("*, roles(*)")
+        .eq("id", data.user.id)
+        .maybeSingle();
+      if (!qError) {
+        profile = row as ProfileRow | null;
+        resolved = true;
+        break;
+      }
+      if (attempt < 4)
+        await new Promise((res) => setTimeout(res, 80 + Math.random() * 320));
+    }
+    if (!resolved || !profile || !profile.active || !profile.roles) return null;
+    const user: SessionUser = {
+      id: profile.id,
+      email: profile.email,
+      display_name: profile.display_name,
+      role: profile.roles,
+      salesman_id: profile.salesman_id,
+    };
+    sessionCache.set(token, { user, exp: Date.now() + SESSION_CACHE_TTL_MS });
+    return user;
   }
 
   const db = await readLocalDb();
@@ -139,6 +174,7 @@ export async function signIn(
 
 export async function signOut(): Promise<void> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (token) sessionCache.delete(token);
   if (token && !isSupabaseConfigured()) {
     const db = await readLocalDb();
     db.sessions = db.sessions.filter((s) => s.token !== token);
