@@ -53,8 +53,23 @@ export function StatusBadge({ status }: { status: string | null | undefined }) {
   return <span className={`badge ${tone}`}>{label}</span>;
 }
 
-export function EmptyState({ text }: { text: string }) {
-  return <div className="empty">{text}</div>;
+export function EmptyState({
+  text,
+  title,
+  action,
+}: {
+  text: string;
+  title?: string;
+  action?: ReactNode;
+}) {
+  if (!title && !action) return <div className="empty">{text}</div>;
+  return (
+    <div className="empty-box">
+      {title && <div className="empty-title">{title}</div>}
+      <div>{text}</div>
+      {action}
+    </div>
+  );
 }
 
 export function Tabs({

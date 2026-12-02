@@ -49,13 +49,29 @@ export function DateRangeFilter({
     today: "Today", yesterday: "Yesterday", week: "This Week", month: "This Month", year: "This Year", custom: "Custom",
   };
 
+  const activePreset = presets.find((p) => {
+    if (p === "custom") return false;
+    const r = rangeFor(p);
+    return r.from === from && r.to === to;
+  });
+
   return (
     <div className="filter-bar" style={{ margin: 0 }}>
-      {presets.filter((p) => p !== "custom").map((p) => (
-        <button key={p} type="button" className="btn btn-small" onClick={() => { const r = rangeFor(p); setF(r.from); setT(r.to); apply(r.from, r.to); }}>
-          {labels[p]}
-        </button>
-      ))}
+      <div className="field">
+        <label>Period</label>
+        <div className="preset-row">
+          {presets.filter((p) => p !== "custom").map((p) => (
+            <button
+              key={p}
+              type="button"
+              className={p === activePreset ? "btn btn-small btn-primary" : "btn btn-small"}
+              onClick={() => { const r = rangeFor(p); setF(r.from); setT(r.to); apply(r.from, r.to); }}
+            >
+              {labels[p]}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="field">
         <label>From</label>
         <input type="date" value={f} onChange={(e) => setF(e.target.value)} />

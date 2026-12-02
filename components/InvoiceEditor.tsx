@@ -228,6 +228,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
       {creditWarning && <div className="warning-box">{creditWarning}</div>}
       {walkinWarning && <div className="warning-box">{walkinWarning}</div>}
 
+      <div className="form-section">{isSale ? "Sale Details" : "Purchase Details"}</div>
       <div className="form-grid">
         <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
         <FormField label={isSale ? "Customer" : "Supplier"} required>
@@ -271,7 +272,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         </p>
       )}
 
-      <h3>Items</h3>
+      <div className="form-section">Items</div>
       <div className="line-editor">
         <table>
           <thead>
@@ -342,7 +343,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
           </div>
           {!isSale && (
             <div>
-              <h3>Additional Costs</h3>
+              <div className="form-section">Additional Costs</div>
               {extraCosts.map((c, i) => (
                 <div key={i} className="form-grid-3" style={{ alignItems: "end" }}>
                   <FormField label="Cost label"><input value={c.label} onChange={(e) => setExtraCosts(extraCosts.map((x, xi) => (xi === i ? { ...x, label: e.target.value } : x)))} placeholder="Freight / Loading" /></FormField>
@@ -361,7 +362,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
             </div>
           )}
 
-          <h3 style={{ marginTop: 14 }}>Payment</h3>
+          <div className="form-section">Payment</div>
           <div className="form-grid-3">
             <FormField label="Paid Cash (Rs)"><input type="number" min="0" step="0.01" value={paidCash} onChange={(e) => setPaidCash(e.target.value)} /></FormField>
             <FormField label="Paid Bank (Rs)"><input type="number" min="0" step="0.01" value={paidBank} onChange={(e) => setPaidBank(e.target.value)} /></FormField>
@@ -397,8 +398,9 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
       </div>
 
       <div className="modal-foot">
-        <button type="button" className="btn" onClick={props.onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={props.onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => submit()}>
+          {busy && <span className="spinner" aria-hidden="true" />}
           {busy ? "Saving…" : isSale ? "Save Sale Invoice" : "Save Purchase"}
         </button>
       </div>

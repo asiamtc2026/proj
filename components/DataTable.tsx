@@ -126,7 +126,15 @@ export function DataTable<T extends Record<string, unknown>>({
         </div>
       </div>
       {filtered.length === 0 ? (
-        <div className="empty">{q ? "No records match this search." : emptyText}</div>
+        <div className="empty-box">
+          <div className="empty-title">{q ? "No matches" : "Nothing here yet"}</div>
+          <div>{q ? "No records match this search. Try a different word." : emptyText}</div>
+          {q && (
+            <button type="button" className="btn btn-small" onClick={() => { setQ(""); setPage(1); }}>
+              Clear search
+            </button>
+          )}
+        </div>
       ) : (
         <>
           <div className="table-scroll">
