@@ -69,7 +69,11 @@ export function answerQuestion(db: Db, user: SessionUser, question: string): Cha
     };
   }
 
-  if (hasAny(q, ["hello", "hi", "salam", "assalam", "aoa"])) {
+  // Greetings match whole words only — a substring check would treat
+  // "Which customers have overdue payments?" as a greeting ("hi" in
+  // "which") and never reach the overdue branch.
+  const greetingTokens = q.split(/[^a-z]+/).filter(Boolean);
+  if (greetingTokens.some((w) => ["hello", "hi", "hey", "salam", "assalam", "aoa"].includes(w))) {
     return {
       text: urdu
         ? "Wa Alaikum Assalam. Main aapke business records se jawab deta hoon — aaj ki sale, stock, customer balance, overdue ya cheque pooch sakte hain."
@@ -189,8 +193,14 @@ export function answerQuestion(db: Db, user: SessionUser, question: string): Cha
     };
   }
 
-  // Product stock by name.
-  if (hasAny(q, ["stock", "maal", "quantity", "kitna hai", "kitne hain"])) {
+  // Product stock by name. "Kitna hai" alone is ambiguous — it also asks
+  // about balances ("Dealer B ka balance kitna hai?") — so it only counts
+  // as a stock signal when the question is not about a balance; balance
+  // questions fall through to the party-balance branch below.
+  if (
+    hasAny(q, ["stock", "maal", "quantity"]) ||
+    (hasAny(q, ["kitna hai", "kitne hain"]) && !q.includes("balance"))
+  ) {
     const product = bestMatch(db.products.filter((p) => p.active), q);
     if (product) {
       const state = stockState(db, product.id);
