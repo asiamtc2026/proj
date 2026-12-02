@@ -11,6 +11,8 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { promises as fs } from "fs";
+import { cookies } from "next/headers";
+import { connection } from "next/server";
 import path from "path";
 import { cache } from "react";
 import { randomUUID, scryptSync } from "crypto";
@@ -850,6 +852,24 @@ function supabaseAdmin(): SupabaseClient {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
+// Reads and RPC writes run with the signed-in user's own token whenever a
+// request carries one: RLS allows authenticated SELECTs and every RPC is
+// SECURITY DEFINER granted to authenticated, so the app never depends on
+// the service key being present or correct. The service client remains
+// only as a fallback for contexts without a session cookie.
+async function supabaseForRequest(): Promise<SupabaseClient> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const token = (await cookies()).get("ym_session")?.value;
+  if (url && anon && token) {
+    return createClient(url, anon, {
+      auth: { persistSession: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+  }
+  return supabaseAdmin();
+}
+
 const NUMERIC_KEYS = new Set([
   "gst_rate", "dead_party_days", "fy_start_month", "cheque_due_alert_days",
   "cost_price", "price_retail", "price_wholesale", "price_dealer", "min_price",
@@ -873,18 +893,26 @@ function numifyRow(row: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function fetchTable(sb: SupabaseClient, table: string, orderBy?: string): Promise<Record<string, unknown>[]> {
-  let q = sb.from(table).select("*");
-  if (orderBy) q = q.order(orderBy, { ascending: true });
-  const { data, error } = await q;
-  if (error) throw new Error(`${table}: ${error.message}`);
-  return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
+  // Reads retry transient failures: one flaky table must not fail the
+  // whole 38-table snapshot (which would make every render retry it).
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let q = sb.from(table).select("*");
+    if (orderBy) q = q.order(orderBy, { ascending: true });
+    const { data, error } = await q;
+    if (!error) return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
+    lastError = new Error(`${table}: ${error.message}`);
+    if (attempt < 2)
+      await new Promise((res) => setTimeout(res, 100 + Math.random() * 250));
+  }
+  throw lastError ?? new Error(`${table}: fetch failed`);
 }
 
 // Memoized per request for reads: layout, page and actions in one request
 // share a single snapshot instead of each re-fetching all 38 tables (which
 // also keeps concurrent load on the database pooler low).
 async function loadSupabaseDbFresh(): Promise<Db> {
-  const sb = supabaseAdmin();
+  const sb = await supabaseForRequest();
   const [
     settingsRows, roles, users, categories, units, products, productUnits,
     priceHistory, stockMovements, parties, saleInvoices, saleLines,
@@ -972,9 +1000,38 @@ async function loadSupabaseDbFresh(): Promise<Db> {
   };
 }
 
-// Per-request memoized snapshot for READS (layout + page + actions share
-// one fetch of all 38 tables). Post-write reads must bypass this cache.
-const loadSupabaseDb = cache(loadSupabaseDbFresh);
+// Snapshot reads are cached two ways:
+// 1. Cross-request single-flight cache (5s TTL): a burst of page renders
+//    and prefetches shares ONE 38-table load instead of each firing its
+//    own — hundreds of parallel queries saturate the database pooler and
+//    renders start timing out. Any write invalidates the cache.
+// 2. Per-request memoization on top (layout + page + actions share it).
+// Post-write reads bypass both via loadSupabaseDbFresh.
+const SNAPSHOT_TTL_MS = 5_000;
+let snapshotCache: { db: Db; exp: number } | null = null;
+let snapshotInFlight: Promise<Db> | null = null;
+
+function invalidateSnapshotCache(): void {
+  snapshotCache = null;
+}
+
+async function loadSupabaseDbCached(): Promise<Db> {
+  await connection();
+  if (snapshotCache && snapshotCache.exp > Date.now()) return snapshotCache.db;
+  if (!snapshotInFlight) {
+    snapshotInFlight = loadSupabaseDbFresh()
+      .then((db) => {
+        snapshotCache = { db, exp: Date.now() + SNAPSHOT_TTL_MS };
+        return db;
+      })
+      .finally(() => {
+        snapshotInFlight = null;
+      });
+  }
+  return snapshotInFlight;
+}
+
+const loadSupabaseDb = cache(loadSupabaseDbCached);
 
 interface RpcResult {
   id?: string;
@@ -984,12 +1041,13 @@ interface RpcResult {
 }
 
 async function callRpc(name: string, payload: Record<string, unknown>): Promise<RpcResult> {
-  const sb = supabaseAdmin();
+  const sb = await supabaseForRequest();
   const { data, error } = await sb.rpc(name, { p_payload: payload });
   if (error) {
     const code = (error as { details?: string }).details || undefined;
     throw new DomainError(error.message, code);
   }
+  invalidateSnapshotCache();
   return (data ?? {}) as RpcResult;
 }
 

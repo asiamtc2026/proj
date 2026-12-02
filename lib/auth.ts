@@ -9,6 +9,7 @@
 
 import { cookies } from "next/headers";
 import { cache } from "react";
+import { connection } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { randomUUID, scryptSync, timingSafeEqual } from "crypto";
 import { redirect } from "next/navigation";
@@ -65,37 +66,35 @@ function toSessionUser(
 // apply on a warm instance (sign-out clears the entry immediately).
 const SESSION_CACHE_TTL_MS = 15_000;
 const sessionCache = new Map<string, { user: SessionUser; exp: number }>();
+// Concurrent requests for the same token share one resolution, so a
+// burst of renders cannot interleave retries against each other.
+const sessionInFlight = new Map<string, Promise<SessionUser | null>>();
 
-export const getSession = cache(async function getSession(): Promise<SessionUser | null> {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  if (!token) return null;
-
-  if (isSupabaseConfigured()) {
-    const cached = sessionCache.get(token);
-    if (cached && cached.exp > Date.now()) return cached.user;
-    const sb = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      { auth: { persistSession: false } },
-    );
+// Resolve the session against a 5s deadline: retryable auth/database
+// failures (network, 5xx, pooler timeouts) are retried; only a confirmed
+// invalid token or missing/inactive profile is signed out. Profile + role
+// come in ONE embedded query with the user's OWN token (RLS allows
+// authenticated reads), so sign-in never depends on the service key.
+async function resolveSupabaseSession(token: string): Promise<SessionUser | null> {
+  const sb = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      auth: { persistSession: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    },
+  );
+  type ProfileRow = {
+    id: string; email: string; display_name: string; role_id: string;
+    salesman_id: string | null; active: boolean; roles: Role | null;
+  };
+  let profile: ProfileRow | null = null;
+  let resolved = false;
+  const deadline = Date.now() + 5_000;
+  for (let attempt = 0; ; attempt++) {
     const { data, error } = await sb.auth.getUser(token);
-    if (error || !data.user) return null;
-    const admin = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-      { auth: { persistSession: false } },
-    );
-    // One embedded query (profile + its role) with jittered retries: a
-    // transient database failure must not flip a signed-in user to
-    // "signed out". Only a confirmed missing/inactive profile returns null.
-    type ProfileRow = {
-      id: string; email: string; display_name: string; role_id: string;
-      salesman_id: string | null; active: boolean; roles: Role | null;
-    };
-    let profile: ProfileRow | null = null;
-    let resolved = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const { data: row, error: qError } = await admin
+    if (!error && data.user) {
+      const { data: row, error: qError } = await sb
         .from("profiles")
         .select("*, roles(*)")
         .eq("id", data.user.id)
@@ -105,19 +104,62 @@ export const getSession = cache(async function getSession(): Promise<SessionUser
         resolved = true;
         break;
       }
-      if (attempt < 4)
-        await new Promise((res) => setTimeout(res, 80 + Math.random() * 320));
+    } else if (error) {
+      const status = (error as { status?: number }).status;
+      const retryable =
+        error.name === "AuthRetryableFetchError" ||
+        status === undefined ||
+        status >= 500;
+      if (!retryable) return null; // invalid/expired token
     }
-    if (!resolved || !profile || !profile.active || !profile.roles) return null;
-    const user: SessionUser = {
-      id: profile.id,
-      email: profile.email,
-      display_name: profile.display_name,
-      role: profile.roles,
-      salesman_id: profile.salesman_id,
-    };
-    sessionCache.set(token, { user, exp: Date.now() + SESSION_CACHE_TTL_MS });
-    return user;
+    if (Date.now() >= deadline) break;
+    await new Promise((res) =>
+      setTimeout(res, Math.min(800, 100 * (attempt + 1)) + Math.random() * 200),
+    );
+  }
+  if (!resolved || !profile || !profile.active || !profile.roles) {
+    console.warn(
+      "[auth] session unresolved:",
+      !resolved ? "database unreachable after retries" : "profile missing/inactive",
+    );
+    return null;
+  }
+  const user: SessionUser = {
+    id: profile.id,
+    email: profile.email,
+    display_name: profile.display_name,
+    role: profile.roles,
+    salesman_id: profile.salesman_id,
+  };
+  sessionCache.set(token, { user, exp: Date.now() + SESSION_CACHE_TTL_MS });
+  return user;
+}
+
+export const getSession = cache(async function getSession(): Promise<SessionUser | null> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (!token) return null;
+
+  if (isSupabaseConfigured()) {
+    // Mark request-time rendering so the TTL clock below is legal under
+    // cacheComponents prerendering.
+    await connection();
+    try {
+    const cached = sessionCache.get(token);
+    if (cached && cached.exp > Date.now()) return cached.user;
+    const inFlight = sessionInFlight.get(token);
+    if (inFlight) return inFlight;
+    const resolution = resolveSupabaseSession(token).finally(() => {
+      sessionInFlight.delete(token);
+    });
+    sessionInFlight.set(token, resolution);
+    return resolution;
+    } catch (err) {
+      // Next control-flow errors (redirects, dynamic bailouts) must
+      // propagate; only real auth/database failures read as signed out.
+      const digest = (err as { digest?: unknown })?.digest;
+      if (typeof digest === "string" && digest.startsWith("NEXT_")) throw err;
+      return null;
+    }
   }
 
   const db = await readLocalDb();
@@ -131,7 +173,7 @@ export const getSession = cache(async function getSession(): Promise<SessionUser
 /** Redirect to /login when there is no session. Use at the top of pages. */
 export async function requireUser(): Promise<SessionUser> {
   const session = await getSession();
-  if (!session) redirect("/login");
+  if (!session) redirect("/api/session-expired");
   return session;
 }
 
