@@ -493,12 +493,15 @@ Implementation notes (as built):
 
 - Layout: left sidebar (grouped Core / Business Mgmt per guide §1) +
   topbar (company name, alert bell with count, theme toggle, user menu).
-  Mobile: sidebar becomes drawer. Flat colours: light theme primary deep
-  teal-green? Choose: primary #0f766e (teal-700), sidebar #134e4a dark
-  teal, page bg #f4f7f5, cards white, borders #d7e3dd; semantic green
-  #15803d / amber #b45309 / red #b91c1c kept for money/status. Dark theme:
-  bg #0c1210, surface #14201b, sidebar #0a1712, primary #2dd4bf-ish flat
-  #14b8a6. No gradients anywhere.
+  Mobile: sidebar becomes drawer. Flat colours from the YM logo (navy +
+  vivid blue, changed 2026-12-03): light theme primary #0056dd, sidebar
+  deep navy #081a3d, page bg #f3f6fb, cards white, borders #d5e0f0;
+  semantic green #15803d / amber #b45309 / red #b91c1c kept for
+  money/status. Dark theme: bg #060d1d, surface #0c1830, sidebar
+  #050c1c, primary #2e8cff. No gradients anywhere. Logo assets:
+  public/logo-mark.png (navy), public/logo-mark-light.png (white/blue
+  for the sidebar), public/logo-full.png (lockup for login),
+  app/icon.png, app/opengraph-image.png.
 - Shared components: `DataTable` (search, filter slot, sortable headers,
   pagination, Excel export button via xlsx), `Modal`, `ConfirmDialog`,
   `FormField`, `Money` (format), `PartyPicker`, `ProductPicker` (shows

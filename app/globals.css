@@ -1,48 +1,48 @@
 @import "tailwindcss";
 
-/* Younis Melamine — flat teal theme (ARCHITECTURE §10).
-   Light: primary #0f766e, sidebar #134e4a, page bg #f4f7f5, cards white,
-   borders #d7e3dd. Dark: bg #0c1210, surface #14201b, sidebar #0a1712,
-   primary #14b8a6. Semantic green/amber/red kept for money & status.
-   No gradients anywhere. */
+/* Younis Melamine — logo theme (deep navy + vivid blue from the YM logo).
+   Light: primary #0056dd, sidebar deep navy #081a3d, page bg #f3f6fb,
+   cards white, borders #d5e0f0. Dark: bg #060d1d, surface #0c1830,
+   sidebar #050c1c, primary #2e8cff. Semantic green/amber/red kept for
+   money & status. Flat colours only, no gradients. */
 
 :root, [data-theme="light"] {
-  --bg: #f4f7f5;
+  --bg: #f3f6fb;
   --surface: #ffffff;
-  --surface2: #eef4f1;
-  --border: #d7e3dd;
-  --text: #12211c;
-  --muted: #5b6f66;
-  --primary: #0f766e;
-  --primary-dark: #0b5f58;
+  --surface2: #eaf0f9;
+  --border: #d5e0f0;
+  --text: #0c1b33;
+  --muted: #5a6e8c;
+  --primary: #0056dd;
+  --primary-dark: #0043ad;
   --on-primary: #ffffff;
-  --sidebar: #134e4a;
-  --sidebar-text: #d9efe9;
-  --sidebar-muted: #8fc4b8;
+  --sidebar: #081a3d;
+  --sidebar-text: #dce9fa;
+  --sidebar-muted: #8fa8cc;
   --green: #15803d;
   --green-bg: #dcfce7;
   --amber: #b45309;
   --amber-bg: #fef3c7;
   --red: #b91c1c;
   --red-bg: #fee2e2;
-  --blue: #1d4ed8;
+  --blue: #0056dd;
   --blue-bg: #dbeafe;
   --grey-bg: #e5e7eb;
-  --shadow: 0 1px 3px rgba(19, 78, 74, 0.10);
+  --shadow: 0 1px 3px rgba(8, 26, 61, 0.10);
 }
 [data-theme="dark"] {
-  --bg: #0c1210;
-  --surface: #14201b;
-  --surface2: #1a2a23;
-  --border: #24382f;
-  --text: #e6f0eb;
-  --muted: #93a89e;
-  --primary: #14b8a6;
-  --primary-dark: #0f766e;
-  --on-primary: #04211c;
-  --sidebar: #0a1712;
-  --sidebar-text: #cfe8df;
-  --sidebar-muted: #6f9487;
+  --bg: #060d1d;
+  --surface: #0c1830;
+  --surface2: #122242;
+  --border: #1e3358;
+  --text: #e4edfb;
+  --muted: #93a9cc;
+  --primary: #2e8cff;
+  --primary-dark: #0056dd;
+  --on-primary: #04122b;
+  --sidebar: #050c1c;
+  --sidebar-text: #cfe0f7;
+  --sidebar-muted: #6f8ab3;
   --green: #4ade80;
   --green-bg: #14532d;
   --amber: #fbbf24;
@@ -84,7 +84,9 @@ h3 { font-size: 15px; font-weight: 700; margin: 0 0 8px 0; }
   width: 240px; flex-shrink: 0; background: var(--sidebar); color: var(--sidebar-text);
   display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; overflow-y: auto;
 }
-.sidebar-brand { padding: 16px; font-weight: 700; font-size: 17px; color: #fff; border-bottom: 1px solid rgba(255,255,255,0.12); }
+.sidebar-brand { padding: 16px; font-weight: 700; font-size: 17px; color: #fff; border-bottom: 1px solid rgba(255,255,255,0.12); display: flex; align-items: center; gap: 10px; }
+.sidebar-brand .brand-logo { width: 44px; height: auto; flex-shrink: 0; }
+.sidebar-brand .brand-text { min-width: 0; }
 .sidebar-brand .sub { display: block; font-size: 12px; font-weight: 400; color: var(--sidebar-muted); margin-top: 2px; }
 .nav-group-label { padding: 14px 16px 4px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sidebar-muted); }
 .nav-link { display: flex; align-items: center; gap: 10px; padding: 8px 16px; color: var(--sidebar-text); font-size: 14px; border-left: 3px solid transparent; }
@@ -101,6 +103,7 @@ h3 { font-size: 15px; font-weight: 700; margin: 0 0 8px 0; }
   position: sticky; top: 0; z-index: 40;
 }
 .topbar .company { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-logo { height: 30px; width: auto; background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 3px 5px; flex-shrink: 0; }
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .icon-btn {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -352,6 +355,7 @@ input.inp:focus, select.inp:focus, textarea.inp:focus { outline: 2px solid var(-
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px 12px; background: var(--bg); }
 .login-card { width: min(420px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 26px; box-shadow: var(--shadow); }
 .login-brand { text-align: center; margin-bottom: 18px; }
+.login-brand .login-logo { width: min(250px, 80%); height: auto; margin: 0 auto 4px; display: block; }
 .login-brand .logo-mark { width: 56px; height: 56px; margin: 0 auto 8px; border-radius: 14px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 700; }
 .demo-users { margin-top: 16px; font-size: 13px; }
 .demo-users table { width: 100%; border-collapse: collapse; }
@@ -382,12 +386,14 @@ input.inp:focus, select.inp:focus, textarea.inp:focus { outline: 2px solid var(-
 /* ---------- Print ---------- */
 .print-only { display: none; }
 .print-sheet { background: #fff; color: #111; }
-.print-head { text-align: center; border-bottom: 2px solid #134e4a; padding-bottom: 8px; margin-bottom: 12px; }
-.print-head .co { font-size: 22px; font-weight: 700; color: #134e4a; }
+.print-head { text-align: center; border-bottom: 2px solid #081a3d; padding-bottom: 8px; margin-bottom: 12px; }
+.print-head .print-logo { height: 52px; width: auto; display: block; margin: 0 auto 4px; }
+.thermal-sheet .print-logo { height: 34px; }
+.print-head .co { font-size: 22px; font-weight: 700; color: #081a3d; }
 .print-head .sub { font-size: 12px; color: #444; }
 .print-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .print-table th, .print-table td { border: 1px solid #999; padding: 5px 7px; text-align: left; }
-.print-table th { background: #eef4f1; }
+.print-table th { background: #eaf0f9; }
 .print-table td.num, .print-table th.num { text-align: right; }
 .print-totals { margin-left: auto; width: 300px; font-size: 13px; }
 .print-totals .t-row { display: flex; justify-content: space-between; padding: 3px 0; }

@@ -2,12 +2,12 @@
 // client hooks. Colours come from the theme via currentColor/CSS vars where
 // possible; series colours are flat hex matching the palette.
 
-const TEAL = "#0f766e";
-const TEAL_DARK = "#134e4a";
+const TEAL = "#0056dd";
+const TEAL_DARK = "#081a3d";
 const AMBER = "#b45309";
 const GREEN = "#15803d";
 const RED = "#b91c1c";
-const BLUE = "#1d4ed8";
+const BLUE = "#2e8cff";
 const PALETTE = [TEAL, AMBER, BLUE, GREEN, RED, TEAL_DARK, "#7c3aed", "#0e7490", "#a16207", "#be185d"];
 
 function fmtShort(n: number): string {
