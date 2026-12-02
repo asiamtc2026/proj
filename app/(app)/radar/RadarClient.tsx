@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -10,7 +11,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import { Modal } from "@/components/Modal";
 import PrintButton from "@/components/PrintButton";
-import { addDaysISO, fmtDate, todayISO } from "@/components/format";
+import { addDaysISO, fmtDate, fmtMoney, todayISO } from "@/components/format";
 import { errText, type ActionResult } from "@/components/contract";
 
 type Rec = Record<string, unknown>;
@@ -41,7 +42,6 @@ export default function RadarClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [severity, setSeverity] = useState("all");
   const [statusFilter, setStatusFilter] = useState("active");
@@ -51,7 +51,6 @@ export default function RadarClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -59,7 +58,7 @@ export default function RadarClient(props: {
     setBusy(true); setError(null);
     const res = (await runRadarChecksAction()) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Radar checks completed."); router.refresh(); }
+    if (res.ok) { toast("Radar checks completed."); router.refresh(); }
     else setError(errText(res, "Radar checks failed."));
   };
 
@@ -188,7 +187,7 @@ export default function RadarClient(props: {
               const until = addDaysISO(todayISO(), Number(snoozeDays));
               const res = (await snoozeAlertAction(s(snoozeTarget.id), until)) as unknown as ActionResult;
               setBusy(false);
-              if (res.ok) { setSuccess("Alert snoozed."); setSnoozeTarget(null); router.refresh(); }
+              if (res.ok) { toast("Alert snoozed."); setSnoozeTarget(null); router.refresh(); }
               else setError(errText(res, "Could not snooze the alert."));
             }}
           >
@@ -229,8 +228,8 @@ function RadarSettings({ settings, isAdmin, banners }: { settings: Rec; isAdmin:
     Object.fromEntries(Object.keys(TOGGLE_LABELS).map((k) => [k, toggles[k] !== false])),
   );
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const submit = async () => {
     setBusy(true); setError(null);
@@ -244,43 +243,66 @@ function RadarSettings({ settings, isAdmin, banners }: { settings: Rec; isAdmin:
       },
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Alert settings saved."); router.refresh(); }
+    if (res.ok) { setOpen(false); toast("Alert settings saved."); router.refresh(); }
     else setError(errText(res, "Could not save alert settings."));
   };
+
+  const onCount = Object.values(toggleState).filter(Boolean).length;
+  const summary: [string, string][] = [
+    ["Cheque due alert", `${form.cheque_due_alert_days} days before`],
+    ["Dead party after", `${form.dead_party_days} days`],
+    ["Large discount alert above", `${form.large_discount_pct}%`],
+    ["Unusual expense alert above", `Rs ${fmtMoney(n(form.unusual_expense_amount))}`],
+    ["Alert types on", `${onCount} of ${Object.keys(TOGGLE_LABELS).length}`],
+  ];
 
   return (
     <div className="card">
       {banners}
-      {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
-      <h2>Alert Settings</h2>
+      <div className="toolbar">
+        <h2 style={{ margin: 0 }}>Alert Settings</h2>
+        <div className="spacer">
+          {isAdmin && <button type="button" className="btn btn-primary" onClick={() => { setError(null); setOpen(true); }}>Edit Alert Settings</button>}
+        </div>
+      </div>
       {!isAdmin && <p className="note">Only Admin can change alert settings. Current values are shown read-only.</p>}
-      <div className="form-grid">
-        <FormField label="Cheque due alert (days before)"><input type="number" min="0" step="1" value={form.cheque_due_alert_days} disabled={!isAdmin} onChange={(e) => setForm({ ...form, cheque_due_alert_days: e.target.value })} /></FormField>
-        <FormField label="Dead party days (no purchase)"><input type="number" min="1" step="1" value={form.dead_party_days} disabled={!isAdmin} onChange={(e) => setForm({ ...form, dead_party_days: e.target.value })} /></FormField>
-        <FormField label="Large discount alert above (%)"><input type="number" min="0" step="0.01" value={form.large_discount_pct} disabled={!isAdmin} onChange={(e) => setForm({ ...form, large_discount_pct: e.target.value })} /></FormField>
-        <FormField label="Unusual expense alert above (Rs)"><input type="number" min="0" step="0.01" value={form.unusual_expense_amount} disabled={!isAdmin} onChange={(e) => setForm({ ...form, unusual_expense_amount: e.target.value })} /></FormField>
+      <div className="table-scroll">
+        <table className="data-table">
+          <tbody>
+            {summary.map(([k, v]) => (
+              <tr key={k}><td style={{ width: "46%", fontWeight: 600 }}>{k}</td><td>{v}</td></tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      <h3>Alert Types On/Off</h3>
-      <div className="form-grid">
-        {Object.entries(TOGGLE_LABELS).map(([key, label]) => (
-          <label key={key} className="check-row">
-            <input
-              type="checkbox"
-              checked={toggleState[key]}
-              disabled={!isAdmin}
-              onChange={(e) => setToggleState({ ...toggleState, [key]: e.target.checked })}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
-      <p className="note">Alerts are generated daily and on key events. Resolved conditions close alerts automatically. Alert visibility follows role permissions (set in Settings → Roles).</p>
-      {isAdmin && (
-        <div className="modal-foot" style={{ justifyContent: "flex-start" }}>
+      <p className="note" style={{ marginTop: 10 }}>Alerts are generated daily and on key events. Resolved conditions close alerts automatically. Alert visibility follows role permissions (set in Settings → Roles).</p>
+      <Modal open={open} onClose={() => setOpen(false)} title="Edit Alert Settings" size="wide">
+        {error && <div className="error">{error}</div>}
+        <div className="form-section">Thresholds</div>
+        <div className="form-grid">
+          <FormField label="Cheque due alert (days before)"><input type="number" min="0" step="1" value={form.cheque_due_alert_days} onChange={(e) => setForm({ ...form, cheque_due_alert_days: e.target.value })} /></FormField>
+          <FormField label="Dead party days (no purchase)"><input type="number" min="1" step="1" value={form.dead_party_days} onChange={(e) => setForm({ ...form, dead_party_days: e.target.value })} /></FormField>
+          <FormField label="Large discount alert above (%)"><input type="number" min="0" step="0.01" value={form.large_discount_pct} onChange={(e) => setForm({ ...form, large_discount_pct: e.target.value })} /></FormField>
+          <FormField label="Unusual expense alert above (Rs)"><input type="number" min="0" step="0.01" value={form.unusual_expense_amount} onChange={(e) => setForm({ ...form, unusual_expense_amount: e.target.value })} /></FormField>
+        </div>
+        <div className="form-section">Alert Types On/Off</div>
+        <div className="form-grid">
+          {Object.entries(TOGGLE_LABELS).map(([key, label]) => (
+            <label key={key} className="check-row">
+              <input
+                type="checkbox"
+                checked={toggleState[key]}
+                onChange={(e) => setToggleState({ ...toggleState, [key]: e.target.checked })}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : "Save Alert Settings"}</button>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

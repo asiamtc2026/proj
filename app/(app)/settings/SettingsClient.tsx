@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
@@ -54,22 +55,18 @@ export default function SettingsClient(props: {
 
 function useBanner() {
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const node = (
-    <>
-      {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
-    </>
-  );
-  return { error, setError, success, setSuccess, busy, setBusy, node };
+  const setSuccess = (msg: string) => toast(msg);
+  const node = <>{error && <div className="error">{error}</div>}</>;
+  return { error, setError, setSuccess, busy, setBusy, node };
 }
 
 function GeneralTab(props: { settings: Rec; isAdmin: boolean; canEdit: boolean }) {
   const router = useRouter();
   const b = useBanner();
   const st = props.settings;
-  const [form, setForm] = useState({
+  const [open, setOpen] = useState(false);
+  const initial = {
     company_name: s(st.company_name) || "Younis Melamine",
     gst_enabled: Boolean(st.gst_enabled),
     gst_rate: s(st.gst_rate ?? 18),
@@ -79,7 +76,8 @@ function GeneralTab(props: { settings: Rec; isAdmin: boolean; canEdit: boolean }
     credit_limit_mode: s(st.credit_limit_mode) || "warn",
     fy_start_month: s(st.fy_start_month ?? 7),
     cheque_due_alert_days: s(st.cheque_due_alert_days ?? 3),
-  });
+  };
+  const [form, setForm] = useState(initial);
   const editable = props.isAdmin || props.canEdit;
 
   const submit = async () => {
@@ -96,49 +94,78 @@ function GeneralTab(props: { settings: Rec; isAdmin: boolean; canEdit: boolean }
       cheque_due_alert_days: n(form.cheque_due_alert_days),
     })) as unknown as ActionResult;
     b.setBusy(false);
-    if (res.ok) { b.setSuccess("Settings saved."); router.refresh(); }
+    if (res.ok) { setOpen(false); b.setSuccess("Settings saved."); router.refresh(); }
     else b.setError(errText(res, "Could not save settings."));
   };
+
+  const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][n(initial.fy_start_month) - 1] ?? "July";
+  const summary: [string, string][] = [
+    ["Company Name", initial.company_name],
+    ["Financial Year Starts", monthName],
+    ["GST", initial.gst_enabled ? `Enabled — ${initial.gst_rate}%` : "Disabled"],
+    ["Negative Stock", initial.allow_negative_stock ? "Allowed" : "Blocked"],
+    ["Cash / Bank Overdraw", initial.allow_overdraw ? "Allowed" : "Blocked"],
+    ["Credit Limit", initial.credit_limit_mode === "block" ? "Block the sale" : "Warn and ask to confirm"],
+    ["Dead Party After", `${initial.dead_party_days} days`],
+    ["Cheque Due Alert", `${initial.cheque_due_alert_days} days before`],
+  ];
 
   return (
     <div className="card">
       {b.node}
-      <h2>Company &amp; General Settings</h2>
+      <div className="toolbar">
+        <h2 style={{ margin: 0 }}>Company &amp; General Settings</h2>
+        <div className="spacer">
+          {editable && <button type="button" className="btn btn-primary" onClick={() => { setForm(initial); b.setError(null); setOpen(true); }}>Edit Settings</button>}
+        </div>
+      </div>
       {!editable && <p className="note">Read-only for your role.</p>}
-      <div className="form-grid">
-        <FormField label="Company Name" required><input value={form.company_name} disabled={!editable} onChange={(e) => setForm({ ...form, company_name: e.target.value })} /></FormField>
-        <FormField label="Financial Year Start Month" hint="7 = July (Pakistan FY)">
-          <select value={form.fy_start_month} disabled={!editable} onChange={(e) => setForm({ ...form, fy_start_month: e.target.value })}>
-            {["January","February","March","April","May","June","July","August","September","October","November","December"].map((m, i) => (
-              <option key={m} value={i + 1}>{m}</option>
+      <div className="table-scroll">
+        <table className="data-table">
+          <tbody>
+            {summary.map(([k, v]) => (
+              <tr key={k}><td style={{ width: "38%", fontWeight: 600 }}>{k}</td><td>{v}</td></tr>
             ))}
-          </select>
-        </FormField>
+          </tbody>
+        </table>
       </div>
-      <h3>Tax (GST)</h3>
-      <label className="check-row"><input type="checkbox" checked={form.gst_enabled} disabled={!editable} onChange={(e) => setForm({ ...form, gst_enabled: e.target.checked })} /> Enable GST on sales invoices</label>
-      <div className="form-grid">
-        <FormField label="GST Rate (%)"><input type="number" min="0" step="0.01" value={form.gst_rate} disabled={!editable || !form.gst_enabled} onChange={(e) => setForm({ ...form, gst_rate: e.target.value })} /></FormField>
-      </div>
-      <h3>Business Rules</h3>
-      <label className="check-row"><input type="checkbox" checked={form.allow_negative_stock} disabled={!editable} onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })} /> Allow negative stock (off = block sales beyond stock)</label>
-      <label className="check-row"><input type="checkbox" checked={form.allow_overdraw} disabled={!editable} onChange={(e) => setForm({ ...form, allow_overdraw: e.target.checked })} /> Allow cash/bank overdraw (off = block payments beyond balance)</label>
-      <div className="form-grid">
-        <FormField label="Credit Limit Behaviour">
-          <select value={form.credit_limit_mode} disabled={!editable} onChange={(e) => setForm({ ...form, credit_limit_mode: e.target.value })}>
-            <option value="warn">Warn and ask to confirm</option>
-            <option value="block">Block the sale</option>
-          </select>
-        </FormField>
-        <FormField label="Dead Party Days" hint="No purchase for this many days = dead party"><input type="number" min="1" step="1" value={form.dead_party_days} disabled={!editable} onChange={(e) => setForm({ ...form, dead_party_days: e.target.value })} /></FormField>
-        <FormField label="Cheque Due Alert (days before)"><input type="number" min="0" step="1" value={form.cheque_due_alert_days} disabled={!editable} onChange={(e) => setForm({ ...form, cheque_due_alert_days: e.target.value })} /></FormField>
-      </div>
-      <p className="note">Period locking and year-end closing are in Ledger → Periods &amp; FY. Radar thresholds are in Radar → Alert Settings.</p>
-      {editable && (
-        <div className="modal-foot" style={{ justifyContent: "flex-start" }}>
+      <p className="note" style={{ marginTop: 10 }}>Period locking and year-end closing are in Ledger → Periods &amp; FY. Radar thresholds are in Radar → Alert Settings.</p>
+      <Modal open={open} onClose={() => setOpen(false)} title="Edit Company Settings" size="wide">
+        {b.error && <div className="error">{b.error}</div>}
+        <div className="form-section">Company</div>
+        <div className="form-grid">
+          <FormField label="Company Name" required><input value={form.company_name} onChange={(e) => setForm({ ...form, company_name: e.target.value })} /></FormField>
+          <FormField label="Financial Year Start Month" hint="7 = July (Pakistan FY)">
+            <select value={form.fy_start_month} onChange={(e) => setForm({ ...form, fy_start_month: e.target.value })}>
+              {["January","February","March","April","May","June","July","August","September","October","November","December"].map((m, i) => (
+                <option key={m} value={i + 1}>{m}</option>
+              ))}
+            </select>
+          </FormField>
+        </div>
+        <div className="form-section">Tax (GST)</div>
+        <label className="check-row"><input type="checkbox" checked={form.gst_enabled} onChange={(e) => setForm({ ...form, gst_enabled: e.target.checked })} /> Enable GST on sales invoices</label>
+        <div className="form-grid">
+          <FormField label="GST Rate (%)"><input type="number" min="0" step="0.01" value={form.gst_rate} disabled={!form.gst_enabled} onChange={(e) => setForm({ ...form, gst_rate: e.target.value })} /></FormField>
+        </div>
+        <div className="form-section">Business Rules</div>
+        <label className="check-row"><input type="checkbox" checked={form.allow_negative_stock} onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })} /> Allow negative stock (off = block sales beyond stock)</label>
+        <label className="check-row"><input type="checkbox" checked={form.allow_overdraw} onChange={(e) => setForm({ ...form, allow_overdraw: e.target.checked })} /> Allow cash/bank overdraw (off = block payments beyond balance)</label>
+        <div className="form-grid">
+          <FormField label="Credit Limit Behaviour">
+            <select value={form.credit_limit_mode} onChange={(e) => setForm({ ...form, credit_limit_mode: e.target.value })}>
+              <option value="warn">Warn and ask to confirm</option>
+              <option value="block">Block the sale</option>
+            </select>
+          </FormField>
+          <FormField label="Dead Party Days" hint="No purchase for this many days = dead party"><input type="number" min="1" step="1" value={form.dead_party_days} onChange={(e) => setForm({ ...form, dead_party_days: e.target.value })} /></FormField>
+          <FormField label="Cheque Due Alert (days before)"><input type="number" min="0" step="1" value={form.cheque_due_alert_days} onChange={(e) => setForm({ ...form, cheque_due_alert_days: e.target.value })} /></FormField>
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn" onClick={() => setOpen(false)} disabled={b.busy}>Cancel</button>
           <button type="button" className="btn btn-primary" disabled={b.busy} onClick={submit}>{b.busy ? "Saving…" : "Save Settings"}</button>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }
@@ -187,8 +214,18 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
       },
     })) as unknown as ActionResult;
     b.setBusy(false);
-    if (res.ok) { b.setSuccess("Role permissions saved."); setDirtyFor(""); setDraft({}); setFlags({}); router.refresh(); }
+    if (res.ok) { setEditOpen(false); b.setSuccess("Role permissions saved."); setDirtyFor(""); setDraft({}); setFlags({}); router.refresh(); }
     else b.setError(errText(res, "Could not save the role."));
+  };
+
+  const [editOpen, setEditOpen] = useState(false);
+  const openEditor = (roleId: string) => {
+    setSelectedId(roleId); setDirtyFor(""); setDraft({}); setFlags({}); b.setError(null);
+    setEditOpen(true);
+  };
+  const permCount = (r: Rec) => {
+    const mods = ((r.perms as Rec | undefined)?.modules ?? {}) as Rec;
+    return Object.values(mods).reduce((a: number, v) => a + (Array.isArray(v) ? v.length : 0), 0);
   };
 
   if (!selected) return <div className="card">{b.node}<EmptyState text="No roles found. Roles are seeded at setup." /></div>;
@@ -198,13 +235,27 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
       {b.node}
       <h2>Roles &amp; Permissions</h2>
       {!props.isAdmin && <p className="note">Read-only — only Admin can change permissions.</p>}
-      <div className="filter-bar">
-        <FormField label="Role">
-          <select value={s(selected.id)} onChange={(e) => { setSelectedId(e.target.value); setDirtyFor(""); setDraft({}); setFlags({}); }}>
-            {props.roles.map((r) => <option key={s(r.id)} value={s(r.id)}>{s(r.name)} ({s(r.key)})</option>)}
-          </select>
-        </FormField>
+      <div className="table-scroll">
+        <table className="data-table">
+          <thead><tr><th>Role</th><th>Key</th><th className="num">Permissions</th><th>Action</th></tr></thead>
+          <tbody>
+            {props.roles.map((r) => (
+              <tr key={s(r.id)}>
+                <td><b>{s(r.name)}</b></td>
+                <td>{s(r.key)}</td>
+                <td className="num">{permCount(r)}</td>
+                <td className="row-actions">
+                  <button type="button" className="btn btn-small" onClick={() => openEditor(s(r.id))}>
+                    {props.isAdmin ? "Edit Permissions" : "View Permissions"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title={`${props.isAdmin ? "Edit" : "View"} Permissions — ${s(selected.name)}`} size="wide">
+        {b.error && <div className="error">{b.error}</div>}
       <div className="table-scroll">
         <table className="data-table">
           <thead>
@@ -258,11 +309,13 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
           />
         </FormField>
       </div>
-      {props.isAdmin && (
-        <div className="modal-foot" style={{ justifyContent: "flex-start" }}>
+      <div className="modal-foot">
+        <button type="button" className="btn" onClick={() => setEditOpen(false)} disabled={b.busy}>Close</button>
+        {props.isAdmin && (
           <button type="button" className="btn btn-primary" disabled={b.busy} onClick={submit}>{b.busy ? "Saving…" : "Save Permissions"}</button>
-        </div>
-      )}
+        )}
+      </div>
+      </Modal>
     </div>
   );
 }
