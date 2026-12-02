@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -38,7 +39,6 @@ export default function StockClient({
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stockFilter, setStockFilter] = useState(filter || "all");
 
@@ -53,7 +53,6 @@ export default function StockClient({
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -99,7 +98,7 @@ export default function StockClient({
     setBusy(true); setError(null);
     const res = (await openingStockAction({ date: openDate, lines })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Opening stock saved."); setOpenOpen(false); router.refresh(); }
+    if (res.ok) { toast("Opening stock saved."); setOpenOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save opening stock."));
   };
 
@@ -122,7 +121,7 @@ export default function StockClient({
       reason,
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Stock adjustment posted."); setAdjOpen(false); router.refresh(); }
+    if (res.ok) { toast("Stock adjustment posted."); setAdjOpen(false); router.refresh(); }
     else setError(errText(res, "Could not post the adjustment."));
   };
 
@@ -137,7 +136,7 @@ export default function StockClient({
     setBusy(true); setError(null);
     const res = (await physicalCountAction({ date: countDate, counts: lines })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Physical count saved — adjustment created for differences."); setCounted({}); router.refresh(); }
+    if (res.ok) { toast("Physical count saved — adjustment created for differences."); setCounted({}); router.refresh(); }
     else setError(errText(res, "Could not save the physical count."));
   };
 

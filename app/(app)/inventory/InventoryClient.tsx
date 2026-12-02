@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -53,7 +54,6 @@ export default function InventoryClient({
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -127,7 +127,7 @@ export default function InventoryClient({
     const res = (await saveProductAction(payload as never)) as unknown as ActionResult;
     setBusy(false);
     if (res.ok) {
-      setSuccess("Product saved.");
+      toast("Product saved.");
       setProdOpen(false); setConfirmDup(false);
       router.refresh();
     } else {
@@ -174,7 +174,7 @@ export default function InventoryClient({
       active: catForm.active !== false,
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Category saved."); setCatOpen(false); router.refresh(); }
+    if (res.ok) { toast("Category saved."); setCatOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save the category."));
   };
 
@@ -186,7 +186,7 @@ export default function InventoryClient({
       active: unitForm.active !== false,
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Unit saved."); setUnitOpen(false); router.refresh(); }
+    if (res.ok) { toast("Unit saved."); setUnitOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save the unit."));
   };
 
@@ -260,7 +260,7 @@ export default function InventoryClient({
     if (res.ok) {
       const allErrors = [...localErrors, ...((res.errors as string[]) ?? [])];
       setImportResults(allErrors.map((e) => ({ error: e })));
-      setSuccess(`Import finished: ${res.created ?? 0} created, ${res.updated ?? 0} updated, ${allErrors.length} row error(s).`);
+      toast(`Import finished: ${res.created ?? 0} created, ${res.updated ?? 0} updated, ${allErrors.length} row error(s).`);
       router.refresh();
     } else setError(errText(res, "Import failed."));
   };
@@ -273,7 +273,6 @@ export default function InventoryClient({
     <>
       {error && <div className="error">{error}</div>}
       {warning && <div className="warning-box">{warning}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -579,7 +578,7 @@ export default function InventoryClient({
           setBusy(true);
           const res = (await deactivateProductAction(s(deactivateTarget.id))) as unknown as ActionResult;
           setBusy(false);
-          if (res.ok) { setSuccess("Product deactivated."); setDeactivateTarget(null); router.refresh(); }
+          if (res.ok) { toast("Product deactivated."); setDeactivateTarget(null); router.refresh(); }
           else setError(errText(res, "Could not deactivate the product."));
         }}
       />

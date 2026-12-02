@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -44,7 +45,6 @@ export default function PartiesClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Rec>(emptyParty());
@@ -54,7 +54,6 @@ export default function PartiesClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -111,7 +110,7 @@ export default function PartiesClient(props: {
       }
     }
     setBusy(false);
-    setSuccess("Party saved.");
+    toast("Party saved.");
     setOpen(false);
     router.refresh();
   };
@@ -189,7 +188,7 @@ export default function PartiesClient(props: {
         setBusy(true);
         const res = (await deactivatePartyAction(s(deactivateTarget.id))) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Party deactivated."); setDeactivateTarget(null); router.refresh(); }
+        if (res.ok) { toast("Party deactivated."); setDeactivateTarget(null); router.refresh(); }
         else setError(errText(res, "Could not deactivate the party."));
       }}
     />

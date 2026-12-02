@@ -139,7 +139,7 @@ export default async function DashboardPage({
         <div className="grid-2 section">
           <div className="card">
             <h2>Sales vs Purchases</h2>
-            {trend.length ? (
+            {trend.length && trend.some((t) => (num(t, "sales") ?? 0) > 0 || (num(t, "purchases") ?? 0) > 0) ? (
               <LineChart data={trend} series={[{ key: "sales", label: "Sales", color: CHART_COLORS.TEAL }, { key: "purchases", label: "Purchases", color: CHART_COLORS.AMBER }]} />
             ) : (
               <EmptyState text="No sales or purchases in this period yet." />

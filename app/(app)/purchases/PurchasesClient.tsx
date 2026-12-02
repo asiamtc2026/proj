@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -44,7 +45,6 @@ export default function PurchasesClient(props: {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [newOpen, setNewOpen] = useState(() => searchParams.get("action") === "new" && props.canAdd);
@@ -83,11 +83,13 @@ export default function PurchasesClient(props: {
     <>
       {error && <div className="error">{error}</div>}
       {warnings.length > 0 && <div className="warning-box">{warnings.join(" ")}</div>}
-      {success && <div className="success">{success}</div>}
       {savedInvoice && (
-        <div className="success">
-          Purchase {savedInvoice.number} saved.{" "}
-          <Link href={`/purchases/${savedInvoice.id}/print`}>Print</Link>
+        <div className="saved-bar">
+          <span>✓ Purchase {savedInvoice.number} saved.</span>
+          <span className="spacer">
+            <Link className="btn btn-small" href={`/purchases/${savedInvoice.id}/print`}>Print</Link>
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => setSavedInvoice(null)}>Dismiss</button>
+          </span>
         </div>
       )}
     </>
@@ -114,7 +116,7 @@ export default function PurchasesClient(props: {
       detail={props.detail}
       productName={productName}
       onClose={() => { setReturnOpen(false); if (props.tab === "returns") router.push("/purchases?tab=returns"); }}
-      onSaved={() => { setReturnOpen(false); setSuccess("Purchase return saved."); router.refresh(); }}
+      onSaved={() => { setReturnOpen(false); toast("Purchase return saved."); router.refresh(); }}
     />
   ) : null;
 
@@ -134,7 +136,7 @@ export default function PurchasesClient(props: {
         setBusy(true);
         const res = (await cancelPurchaseAction(s(cancelTarget.id), cancelReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Purchase cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
+        if (res.ok) { toast("Purchase cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
         else setError(errText(res, "Could not cancel the purchase."));
       }}
     />
@@ -156,7 +158,7 @@ export default function PurchasesClient(props: {
         setBusy(true);
         const res = (await cancelPurchaseReturnAction(s(cancelReturnTarget.id), cancelReturnReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Purchase return cancelled."); setCancelReturnTarget(null); setCancelReturnReason(""); router.refresh(); }
+        if (res.ok) { toast("Purchase return cancelled."); setCancelReturnTarget(null); setCancelReturnReason(""); router.refresh(); }
         else setError(errText(res, "Could not cancel the return."));
       }}
     />

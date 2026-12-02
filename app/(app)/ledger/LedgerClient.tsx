@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -57,13 +58,11 @@ export default function LedgerClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -93,7 +92,7 @@ export default function LedgerClient(props: {
       active: accForm.active !== false,
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Account saved."); setAccOpen(false); router.refresh(); }
+    if (res.ok) { toast("Account saved."); setAccOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save the account."));
   };
 
@@ -128,7 +127,7 @@ export default function LedgerClient(props: {
         })),
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Voucher posted."); setJvOpen(false); router.refresh(); }
+    if (res.ok) { toast("Voucher posted."); setJvOpen(false); router.refresh(); }
     else setError(errText(res, "Could not post the voucher."));
   };
 
@@ -213,7 +212,7 @@ export default function LedgerClient(props: {
         setBusy(true);
         const res = (await cancelVoucherAction(s(cancelTarget.id), cancelReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Voucher cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
+        if (res.ok) { toast("Voucher cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
         else setError(errText(res, "Could not cancel the voucher."));
       }}
     />
@@ -644,7 +643,7 @@ export default function LedgerClient(props: {
                             setBusy(true); setError(null);
                             const res = (await togglePeriodLockAction(m.year, m.month, !locked)) as unknown as ActionResult;
                             setBusy(false);
-                            if (res.ok) { setSuccess(locked ? "Period unlocked." : "Period locked."); router.refresh(); }
+                            if (res.ok) { toast(locked ? "Period unlocked." : "Period locked."); router.refresh(); }
                             else setError(errText(res, "Could not change the period lock."));
                           }}
                         >
@@ -669,7 +668,7 @@ export default function LedgerClient(props: {
             setBusy(true); setError(null);
             const res = (await yearEndClosingAction(`${fyStartYear}-${String(fyStartYear + 1).slice(2)}`)) as unknown as ActionResult;
             setBusy(false);
-            if (res.ok) { setSuccess("Year-end closing posted."); router.refresh(); }
+            if (res.ok) { toast("Year-end closing posted."); router.refresh(); }
             else setError(errText(res, "Year-end closing failed."));
           }}
         >

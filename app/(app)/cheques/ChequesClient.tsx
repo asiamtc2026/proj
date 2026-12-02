@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -40,7 +41,6 @@ export default function ChequesClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState<null | "received" | "issued">(null);
   const [actionTarget, setActionTarget] = useState<{ cheque: Rec; kind: "deposit" | "clear" | "bounce" | "cancel" | "endorse" } | null>(null);
@@ -64,7 +64,6 @@ export default function ChequesClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -85,7 +84,7 @@ export default function ChequesClient(props: {
     setBusy(true); setError(null);
     const res = await fn();
     setBusy(false);
-    if (res.ok) { setSuccess(okMsg); setActionTarget(null); router.refresh(); }
+    if (res.ok) { toast(okMsg); setActionTarget(null); router.refresh(); }
     else setError(errText(res, "Action failed."));
   };
 
@@ -343,7 +342,7 @@ export default function ChequesClient(props: {
         parties={props.parties}
         banks={bankOptions}
         onClose={() => setAddOpen(null)}
-        onSaved={() => { setAddOpen(null); setSuccess("Cheque saved."); router.refresh(); }}
+        onSaved={() => { setAddOpen(null); toast("Cheque saved."); router.refresh(); }}
       />
       {detailModal}
       {actionModal}

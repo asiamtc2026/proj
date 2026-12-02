@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -37,7 +38,6 @@ export default function PartyProfileClient(props: {
   const p = props.party;
   const pid = s(p.id);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fuOpen, setFuOpen] = useState(false);
   const [fu, setFu] = useState({ date: todayISO(), promise_date: "", next_followup_date: "", status: "pending", remarks: "" });
@@ -50,7 +50,6 @@ export default function PartyProfileClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
 
@@ -74,7 +73,7 @@ export default function PartyProfileClient(props: {
       remarks: fu.remarks.trim(),
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Follow-up added."); setFuOpen(false); setFu({ date: todayISO(), promise_date: "", next_followup_date: "", status: "pending", remarks: "" }); router.refresh(); }
+    if (res.ok) { toast("Follow-up added."); setFuOpen(false); setFu({ date: todayISO(), promise_date: "", next_followup_date: "", status: "pending", remarks: "" }); router.refresh(); }
     else setError(errText(res, "Could not add the follow-up."));
   };
 

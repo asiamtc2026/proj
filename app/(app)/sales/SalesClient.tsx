@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -50,7 +51,6 @@ export default function SalesClient(props: {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [newOpen, setNewOpen] = useState(() => searchParams.get("action") === "new" && props.canAdd);
   const [cancelTarget, setCancelTarget] = useState<Rec | null>(null);
@@ -89,12 +89,14 @@ export default function SalesClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
       {savedInvoice && (
-        <div className="success">
-          Sale {savedInvoice.number} saved.{" "}
-          <Link href={`/sales/${savedInvoice.id}/print`}>Print A4</Link> ·{" "}
-          <Link href={`/sales/${savedInvoice.id}/print?thermal=1`}>Print Thermal</Link>
+        <div className="saved-bar">
+          <span>✓ Sale {savedInvoice.number} saved.</span>
+          <span className="spacer">
+            <Link className="btn btn-small" href={`/sales/${savedInvoice.id}/print`}>Print A4</Link>
+            <Link className="btn btn-small" href={`/sales/${savedInvoice.id}/print?thermal=1`}>Print Thermal</Link>
+            <button type="button" className="btn btn-small btn-ghost" onClick={() => setSavedInvoice(null)}>Dismiss</button>
+          </span>
         </div>
       )}
     </>
@@ -123,7 +125,7 @@ export default function SalesClient(props: {
       detail={props.detail}
       productName={productName}
       onClose={() => { setReturnOpen(false); if (props.tab === "returns") router.push("/sales?tab=returns"); }}
-      onSaved={() => { setReturnOpen(false); setSuccess("Sales return saved."); router.refresh(); }}
+      onSaved={() => { setReturnOpen(false); toast("Sales return saved."); router.refresh(); }}
     />
   ) : null;
 
@@ -143,7 +145,7 @@ export default function SalesClient(props: {
         setBusy(true);
         const res = (await cancelSaleAction(s(cancelTarget.id), cancelReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Invoice cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
+        if (res.ok) { toast("Invoice cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
         else setError(errText(res, "Could not cancel the invoice."));
       }}
     />
@@ -165,7 +167,7 @@ export default function SalesClient(props: {
         setBusy(true);
         const res = (await cancelSaleReturnAction(s(cancelReturnTarget.id), cancelReturnReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { setSuccess("Sales return cancelled."); setCancelReturnTarget(null); setCancelReturnReason(""); router.refresh(); }
+        if (res.ok) { toast("Sales return cancelled."); setCancelReturnTarget(null); setCancelReturnReason(""); router.refresh(); }
         else setError(errText(res, "Could not cancel the return."));
       }}
     />

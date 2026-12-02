@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@/components/Toast";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -39,7 +40,6 @@ export default function SalesmenClient(props: {
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Rec>(emptySalesman());
@@ -51,7 +51,6 @@ export default function SalesmenClient(props: {
   const banners = (
     <>
       {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
     </>
   );
   const bankOptions: BankOption[] = props.banks.map((b) => ({ id: s(b.id), bank_name: s(b.bank_name), account_title: s(b.account_title), account_no: s(b.account_no) }));
@@ -80,7 +79,7 @@ export default function SalesmenClient(props: {
       status: s(form.status),
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { setSuccess("Salesman saved."); setOpen(false); router.refresh(); }
+    if (res.ok) { toast("Salesman saved."); setOpen(false); router.refresh(); }
     else setError(errText(res, "Could not save the salesman."));
   };
 
@@ -259,7 +258,7 @@ export default function SalesmenClient(props: {
               setBusy(true); setError(null);
               const res = (await payCommissionAction(props.salesmanId, Number(payAmount), payMode, payMode === "bank" ? payBank : undefined)) as unknown as ActionResult;
               setBusy(false);
-              if (res.ok) { setSuccess("Commission paid."); setPayOpen(false); router.refresh(); }
+              if (res.ok) { toast("Commission paid."); setPayOpen(false); router.refresh(); }
               else setError(errText(res, "Could not pay commission."));
             }}
           >
