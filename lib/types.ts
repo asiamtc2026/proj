@@ -944,6 +944,14 @@ export interface LedgerLineView {
   narration: string | null;
   cleared: boolean;
   running_balance: number;
+  /** Contra (other-side) account of the voucher, for cash/bank book grids. */
+  contra_code?: string;
+  contra_name?: string;
+  cheque_no?: string | null;
+  cheque_date?: string | null;
+  reference_no?: string | null;
+  source_type?: string;
+  source_id?: string;
 }
 
 export interface AgingRow {

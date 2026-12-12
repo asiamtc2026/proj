@@ -88,6 +88,14 @@ function toLedgerView(
     const voucher = db.vouchers.find((v) => v.id === l.voucher_id);
     const account = acctById(db, l.account_id);
     const party = l.party_id ? db.parties.find((p) => p.id === l.party_id) : null;
+    // Contra side of the voucher (the account the money came from / went to),
+    // plus cheque/reference details when the voucher came from a cheque.
+    const contraLine = db.gl_lines.find((x) => x.voucher_id === l.voucher_id && x.id !== l.id);
+    const contra = contraLine ? acctById(db, contraLine.account_id) : null;
+    const cheque =
+      voucher?.source_type === "cheque_clear"
+        ? db.cheques.find((c) => c.id === voucher.source_id)
+        : undefined;
     return {
       id: l.id,
       date: l.date,
@@ -104,6 +112,13 @@ function toLedgerView(
       narration: l.narration ?? voucher?.narration ?? null,
       cleared: l.cleared,
       running_balance: running,
+      contra_code: contra?.code ?? "",
+      contra_name: contra?.name ?? "",
+      cheque_no: cheque?.cheque_no ?? null,
+      cheque_date: cheque?.cheque_date ?? null,
+      reference_no: cheque?.serial ?? null,
+      source_type: voucher?.source_type ?? "",
+      source_id: voucher?.source_id ?? "",
     };
   });
 }
