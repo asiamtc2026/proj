@@ -23,6 +23,10 @@ export default async function CashBankPage({
   const to = sp(params.to, today);
   const bankId = sp(params.bank, "");
   const closeDate = sp(params.date, today);
+  // Cash/Bank book pattern: one selected day (month tabs + date strip).
+  const bookDateRaw = sp(params.bookDate, today);
+  const bookDate = /^\d{4}-\d{2}-\d{2}$/.test(bookDateRaw) ? bookDateRaw : today;
+  const bookAccountRaw = sp(params.bookAccount, "");
   const store = getStore();
 
   const [cashBook, banks, expensesRes, vouchersRes, partiesRes, salesmen, recovery, purchasesRes, accounts] =
@@ -42,6 +46,19 @@ export default async function CashBankPage({
   const bankBookRes = effectiveBank
     ? await store.getBankBook(session, effectiveBank, { from, to }).catch(() => null)
     : null;
+
+  // Day book for the pattern view: opening = balance before the selected
+  // day, lines = that day only, closing = opening + receipts - payments.
+  const bookAccount =
+    bookAccountRaw === "cash" || banks.some((b) => b.id === bookAccountRaw)
+      ? bookAccountRaw
+      : tab === "banks"
+        ? effectiveBank
+        : "cash";
+  const dayBook =
+    bookAccount === "cash"
+      ? await store.getCashBook(session, { from: bookDate, to: bookDate }).catch(() => null)
+      : await store.getBankBook(session, bookAccount, { from: bookDate, to: bookDate }).catch(() => null);
 
   // Vouchers carry no party; enrich receipts/payments with the party name
   // from the cash/bank book lines of the same period.
@@ -115,6 +132,11 @@ export default async function CashBankPage({
         expenseHeads={expenseHeads as never}
         dayClosing={dayClosing as never}
         closeDate={closeDate}
+        bookDate={bookDate}
+        bookAccount={bookAccount}
+        bookLines={(dayBook?.lines ?? []) as never}
+        bookOpening={dayBook?.opening_balance ?? 0}
+        bookClosing={dayBook?.closing_balance ?? 0}
         from={from}
         to={to}
         canAdd={Boolean(session.role.perms.modules.cashbank?.includes("add"))}

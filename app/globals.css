@@ -444,3 +444,53 @@ input.inp:focus, select.inp:focus, textarea.inp:focus { outline: 2px solid var(-
   .filter-bar .field { flex: 1 1 140px; }
   .filter-bar .field input, .filter-bar .field select { width: 100%; }
 }
+
+/* ---------- Cash/Bank Book pattern (month tabs, blocks, date strip) ---------- */
+.book-pattern { min-width: 0; }
+.book-months { display: flex; gap: 2px; overflow-x: auto; border-bottom: 2px solid var(--border); scrollbar-width: none; }
+.book-months::-webkit-scrollbar { display: none; }
+.book-month {
+  padding: 8px 12px; font-size: 14px; font-weight: 600; color: var(--muted);
+  background: none; border: none; border-bottom: 3px solid transparent; margin-bottom: -2px;
+  cursor: pointer; white-space: nowrap; font-family: inherit;
+}
+.book-month:hover { color: var(--text); }
+.book-month.active { color: var(--red); border-bottom-color: var(--red); }
+.book-year-btn {
+  padding: 8px 10px; font-size: 13px; font-weight: 700; color: var(--primary);
+  background: none; border: none; cursor: pointer; white-space: nowrap; font-family: inherit;
+}
+.book-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 0; }
+.book-account { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; min-width: 0; }
+.book-account select {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); font-size: 14px; font-family: inherit;
+  max-width: min(420px, 70vw);
+}
+.book-balances { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+.book-balances span {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 12px; font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.book-block { margin-bottom: 14px; }
+.book-block-title {
+  font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--primary); margin-bottom: 6px;
+}
+.book-scroll { max-height: none; }
+.book-table { min-width: 760px; }
+.book-block-foot {
+  display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 8px 10px; font-size: 13px;
+  background: var(--surface2); border: 1px solid var(--border); border-top: none;
+  border-radius: 0 0 10px 10px; font-variant-numeric: tabular-nums;
+}
+.book-dates { display: flex; gap: 2px; overflow-x: auto; border-top: 2px solid var(--border); padding-top: 6px; scrollbar-width: none; }
+.book-dates::-webkit-scrollbar { display: none; }
+.book-date {
+  min-width: 34px; padding: 6px 4px; font-size: 13px; font-weight: 600; color: var(--muted);
+  background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+  font-family: inherit; font-variant-numeric: tabular-nums;
+}
+.book-date:hover { color: var(--text); background: var(--surface2); }
+.book-date.active { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
+.book-asof { padding-top: 8px; font-size: 13px; font-weight: 600; color: var(--red); }

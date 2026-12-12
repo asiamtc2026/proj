@@ -9,6 +9,7 @@ import {
   paySupplierAction, receivePaymentAction, saveBankAccountAction, transferAction,
 } from "@/app/actions/cashbank";
 import { createChequeAction } from "@/app/actions/cheques";
+import { cancelVoucherAction } from "@/app/actions/ledger";
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -41,6 +42,11 @@ export default function CashBankClient(props: {
   expenseHeads: Rec[];
   dayClosing: Rec | null;
   closeDate: string;
+  bookDate: string;
+  bookAccount: string;
+  bookLines: Rec[];
+  bookOpening: number;
+  bookClosing: number;
   from: string;
   to: string;
   canAdd: boolean;
@@ -58,6 +64,8 @@ export default function CashBankClient(props: {
   const [transferOpen, setTransferOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
   const [cancelExpenseTarget, setCancelExpenseTarget] = useState<Rec | null>(null);
+  const [cancelBookTarget, setCancelBookTarget] = useState<Rec | null>(null);
+  const [cancelBookReason, setCancelBookReason] = useState("");
   const [cancelExpenseReason, setCancelExpenseReason] = useState("");
   const [presetParty] = useState(() => searchParams.get("party") ?? "");
 
@@ -80,15 +88,6 @@ export default function CashBankClient(props: {
   const bankName = (id: unknown) => { const b = props.banks.find((x) => s(x.id) === s(id)); return b ? `${s(b.bank_name)} — ${s(b.account_title)}` : "—"; };
   const headName = (id: unknown) => { const h = props.expenseHeads.find((x) => s(x.id ?? x.account_id) === s(id)); return h ? `${s(h.code)} ${s(h.name ?? h.account_name)}`.trim() : s(id); };
 
-  const bookCols: Column<Rec>[] = [
-    { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
-    { key: "doc", label: "Voucher", value: (r) => s(r.voucher_number ?? r.number ?? r.doc_number), render: (r) => <span>{s(r.voucher_number ?? r.number ?? r.doc_number)}<div className="muted">{s(r.narration ?? r.description)}</div></span> },
-    { key: "party", label: "Party / Head", value: (r) => partyName(r.party_id) !== "—" ? partyName(r.party_id) : s(r.party_name ?? r.head_name ?? "") },
-    { key: "in", label: "Receipts", numeric: true, value: (r) => n(r.debit ?? r.receipt ?? r.amount_in), render: (r) => (n(r.debit ?? r.receipt ?? r.amount_in) ? fmtMoney(n(r.debit ?? r.receipt ?? r.amount_in)) : "—") },
-    { key: "out", label: "Payments", numeric: true, value: (r) => n(r.credit ?? r.payment ?? r.amount_out), render: (r) => (n(r.credit ?? r.payment ?? r.amount_out) ? fmtMoney(n(r.credit ?? r.payment ?? r.amount_out)) : "—") },
-    { key: "bal", label: "Balance", numeric: true, value: (r) => n(r.balance ?? r.running_balance), render: (r) => fmtMoney(n(r.balance ?? r.running_balance)) },
-  ];
-
   const dateFilter = (
     <div className="card no-print" style={{ padding: 12 }}>
       <DateRangeFilter from={props.from} to={props.to} />
@@ -107,6 +106,8 @@ export default function CashBankClient(props: {
   const modals = (
     <>
       <PaymentModal
+        key={`receive-${props.bookDate}`}
+        defaultDate={props.bookDate}
         open={receiveOpen}
         kind="receive"
         parties={customers}
@@ -118,6 +119,8 @@ export default function CashBankClient(props: {
         onSaved={() => { setReceiveOpen(false); toast("Payment received."); router.refresh(); }}
       />
       <PaymentModal
+        key={`pay-${props.bookDate}`}
+        defaultDate={props.bookDate}
         open={payOpen}
         kind="pay"
         parties={suppliers}
@@ -129,6 +132,8 @@ export default function CashBankClient(props: {
         onSaved={() => { setPayOpen(false); toast("Supplier payment recorded."); router.refresh(); }}
       />
       <ExpenseModal
+        key={`expense-${props.bookDate}`}
+        defaultDate={props.bookDate}
         open={expenseOpen}
         heads={props.expenseHeads}
         banks={bankOptions}
@@ -136,12 +141,52 @@ export default function CashBankClient(props: {
         onSaved={() => { setExpenseOpen(false); toast("Expense saved."); router.refresh(); }}
       />
       <TransferModal
+        key={`transfer-${props.bookDate}`}
+        defaultDate={props.bookDate}
         open={transferOpen}
         banks={bankOptions}
         onClose={() => setTransferOpen(false)}
         onSaved={() => { setTransferOpen(false); toast("Transfer posted."); router.refresh(); }}
       />
+      <ConfirmDialog
+        open={Boolean(cancelBookTarget)}
+        title="Delete Entry"
+        message={`Delete entry ${s(cancelBookTarget?.voucher_number)} of Rs ${fmtMoney(Math.max(n(cancelBookTarget?.debit), n(cancelBookTarget?.credit)))}? A reversing voucher will be posted and balances restored.`}
+        confirmLabel="Delete Entry"
+        requireReason
+        reason={cancelBookReason}
+        onReasonChange={setCancelBookReason}
+        busy={busy}
+        onCancel={() => { setCancelBookTarget(null); setCancelBookReason(""); }}
+        onConfirm={async () => {
+          if (!cancelBookTarget) return;
+          setBusy(true);
+          const res = (s(cancelBookTarget.source_type) === "expense"
+            ? await cancelExpenseAction(s(cancelBookTarget.source_id), cancelBookReason.trim())
+            : await cancelVoucherAction(s(cancelBookTarget.voucher_id), cancelBookReason.trim())) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Entry deleted — effects reversed."); setCancelBookTarget(null); setCancelBookReason(""); router.refresh(); }
+          else setError(errText(res, "Could not delete the entry."));
+        }}
+      />
     </>
+  );
+
+  const bookPattern = (allowCash: boolean) => (
+    <BookPattern
+      tab={props.tab}
+      from={props.from}
+      to={props.to}
+      bookDate={props.bookDate}
+      bookAccount={props.bookAccount}
+      lines={props.bookLines}
+      opening={props.bookOpening}
+      closing={props.bookClosing}
+      banks={props.banks}
+      allowCash={allowCash}
+      canCancel={props.canCancel}
+      onDelete={(row) => { setCancelBookReason(""); setCancelBookTarget(row); }}
+    />
   );
 
   if (props.tab === "banks") {
@@ -168,10 +213,11 @@ export default function CashBankClient(props: {
         </div>
         <div className="card">
           <div className="toolbar">
-            <h2 style={{ margin: 0 }}>Bank Book — {bankName(props.bankId)}</h2>
+            <h2 style={{ margin: 0 }}>Bank Book — {bankName(props.bookAccount === "cash" ? props.bankId : props.bookAccount)}</h2>
             <div className="spacer"><PrintButton label="Print Bank Book" /></div>
           </div>
-          <DataTable rows={props.bankBook} columns={bookCols} exportName="bank-book" canExport={props.canExport} emptyText="No bank entries in this period." />
+          {quickBar}
+          {bookPattern(false)}
         </div>
         <BankModal open={bankOpen} onClose={() => setBankOpen(false)} onSaved={() => { setBankOpen(false); toast("Bank account saved."); router.refresh(); }} />
         {modals}
@@ -362,35 +408,189 @@ export default function CashBankClient(props: {
     );
   }
 
-  /* Cash book (default) */
-  const closing = props.cashClosing ?? (props.cashLines.length ? n(props.cashLines[props.cashLines.length - 1].balance ?? props.cashLines[props.cashLines.length - 1].running_balance) : props.cashOpening);
+  /* Cash book (default) — month tabs + date strip + Receipts/Payments blocks */
   return (
     <div>
-      {dateFilter}
       <div className="card">
         {banners}
         {quickBar}
         <div className="toolbar">
-          <h2 style={{ margin: 0 }}>Cash Book</h2>
-          <div className="spacer"><PrintButton label="Print Cash Book" /></div>
+          <h2 style={{ margin: 0 }}>{props.bookAccount === "cash" ? "Cash Book" : "Bank Book"}</h2>
+          <div className="spacer"><PrintButton label="Print Book" /></div>
         </div>
-        <div className="stat-grid">
-          <StatCard label="Opening Balance" value={`Rs ${fmtMoney(props.cashOpening)}`} />
-          <StatCard label="Receipts (period)" value={`Rs ${fmtMoney(props.cashLines.reduce((a, r) => a + n(r.debit ?? r.receipt ?? r.amount_in), 0))}`} tone="green" />
-          <StatCard label="Payments (period)" value={`Rs ${fmtMoney(props.cashLines.reduce((a, r) => a + n(r.credit ?? r.payment ?? r.amount_out), 0))}`} tone="red" />
-          <StatCard label="Closing Balance" value={`Rs ${fmtMoney(closing)}`} />
-        </div>
-        <DataTable rows={props.cashLines} columns={bookCols} exportName="cash-book" canExport={props.canExport} emptyText="No cash entries in this period." />
+        {bookPattern(true)}
       </div>
       {modals}
     </div>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Cash/Bank Book pattern (client's desktop software layout):          */
+/* month tabs on top, Receipts block, Payments block, date strip 1-31  */
+/* along the bottom. Selecting a month/date shows that day's entries.  */
+/* ------------------------------------------------------------------ */
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DELETABLE_SOURCES = ["manual", "transfer", "expense"];
+
+function BookPattern(props: {
+  tab: string;
+  from: string;
+  to: string;
+  bookDate: string;
+  bookAccount: string;
+  lines: Rec[];
+  opening: number;
+  closing: number;
+  banks: Rec[];
+  allowCash: boolean;
+  canCancel: boolean;
+  onDelete: (row: Rec) => void;
+}) {
+  const router = useRouter();
+  const [year, month, day] = props.bookDate.split("-").map(Number);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const isBank = props.bookAccount !== "cash";
+  const receipts = props.lines.filter((r) => n(r.debit) > 0);
+  const payments = props.lines.filter((r) => n(r.credit) > 0);
+  const totalReceipts = round2(receipts.reduce((a, r) => a + n(r.debit), 0));
+  const totalPayments = round2(payments.reduce((a, r) => a + n(r.credit), 0));
+
+  const go = (date: string, account = props.bookAccount) => {
+    const q = new URLSearchParams({ tab: props.tab, from: props.from, to: props.to, bookDate: date, bookAccount: account });
+    if (account !== "cash") q.set("bank", account);
+    router.push(`/cash-bank?${q.toString()}`);
+  };
+  const dateFor = (y: number, m: number, d: number) => {
+    const dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const dd = Math.min(d, dim);
+    return `${y}-${String(m).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  };
+  const asOf = new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-GB", {
+    weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
+  });
+
+  const block = (title: string, rows: Rec[], amountKey: "debit" | "credit", total: number) => (
+    <div className="book-block">
+      <div className="book-block-title">{title}</div>
+      <div className="table-scroll book-scroll">
+        <table className="data-table book-table">
+          <thead>
+            <tr>
+              <th>Voucher #</th>
+              <th>Account ID</th>
+              <th>Name / Title of Account</th>
+              <th>Narration</th>
+              <th className="num">Amount</th>
+              {isBank && <th>Cheque No.</th>}
+              {isBank && <th>Cheque Date</th>}
+              <th>Reference No.</th>
+              <th className="no-print">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && (
+              <tr><td colSpan={isBank ? 9 : 7} className="muted">No {title.toLowerCase()} on this date.</td></tr>
+            )}
+            {rows.map((r) => (
+              <tr key={s(r.id)}>
+                <td><Link href={`/ledger?tab=vouchers&view=${s(r.voucher_id)}`}>{s(r.voucher_number)}</Link></td>
+                <td>{s(r.contra_code) || "—"}</td>
+                <td>{s(r.party_name) || s(r.contra_name) || "—"}</td>
+                <td>{s(r.narration) || "—"}</td>
+                <td className="num">{fmtMoney(n(r[amountKey]))}</td>
+                {isBank && <td>{s(r.cheque_no) || "—"}</td>}
+                {isBank && <td>{r.cheque_date ? fmtDate(s(r.cheque_date)) : "—"}</td>}
+                <td>{s(r.reference_no) || "—"}</td>
+                <td className="no-print">
+                  <span className="row-actions">
+                    <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${s(r.voucher_id)}`}>View</Link>
+                    {props.canCancel && DELETABLE_SOURCES.includes(s(r.source_type)) && (
+                      <button type="button" className="btn btn-small" onClick={() => props.onDelete(r)}>Delete</button>
+                    )}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="book-block-foot">
+        <span>Row {rows.length ? 1 : 0} of {rows.length}</span>
+        <span>Previous Balance: <b>{fmtMoney(props.opening)}</b></span>
+        <span>Total {title}: <b>{fmtMoney(total)}</b></span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="book-pattern">
+      <div className="book-months no-print" role="tablist" aria-label="Month">
+        <button type="button" className="book-year-btn" aria-label="Previous year" onClick={() => go(dateFor(year - 1, month, day))}>‹ {year - 1}</button>
+        {MONTHS.map((name, i) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            aria-selected={month === i + 1}
+            className={`book-month${month === i + 1 ? " active" : ""}`}
+            onClick={() => go(dateFor(year, i + 1, day))}
+          >
+            {name}
+          </button>
+        ))}
+        <button type="button" className="book-year-btn" aria-label="Next year" onClick={() => go(dateFor(year + 1, month, day))}>{year + 1} ›</button>
+      </div>
+
+      <div className="book-head">
+        <label className="book-account">
+          <span>{isBank ? "Bank A/C:" : "Cash A/C:"}</span>
+          <select
+            value={props.bookAccount}
+            aria-label="Book account"
+            onChange={(e) => go(props.bookDate, e.target.value)}
+          >
+            {props.allowCash && <option value="cash">CASH — Cash in Hand</option>}
+            {props.banks.map((b) => (
+              <option key={s(b.id)} value={s(b.id)}>
+                {s(b.account_no)} — {s(b.bank_name)} ({s(b.account_title)})
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="book-balances">
+          <span>Opening: <b>{fmtMoney(props.opening)}</b></span>
+          <span>Closing: <b>{fmtMoney(props.closing)}</b></span>
+        </div>
+      </div>
+
+      {block("Receipts", receipts, "debit", totalReceipts)}
+      {block("Payments", payments, "credit", totalPayments)}
+
+      <div className="book-dates no-print" role="tablist" aria-label="Date">
+        {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="tab"
+            aria-selected={day === d}
+            className={`book-date${day === d ? " active" : ""}`}
+            onClick={() => go(dateFor(year, month, d))}
+          >
+            {d}
+          </button>
+        ))}
+      </div>
+      <div className="book-asof">{isBank ? "Bank Book" : "Cash Book"} As Of — {asOf}</div>
+    </div>
+  );
+}
+
 function PaymentModal({
-  open, kind, parties, banks, salesmen, pending, presetParty, onClose, onSaved,
+  open, kind, parties, banks, salesmen, pending, presetParty, onClose, onSaved, defaultDate,
 }: {
   open: boolean;
+  defaultDate?: string;
   kind: "receive" | "pay";
   parties: PartyOption[];
   banks: BankOption[];
@@ -401,7 +601,7 @@ function PaymentModal({
   onSaved: () => void;
 }) {
   const isReceive = kind === "receive";
-  const [date, setDate] = useState(todayISO());
+  const [date, setDate] = useState(defaultDate ?? todayISO());
   const [partyId, setPartyId] = useState(presetParty);
   const [amount, setAmount] = useState("");
   const [mode, setMode] = useState<"cash" | "bank" | "cheque">("cash");
@@ -579,15 +779,16 @@ function PaymentModal({
 }
 
 function ExpenseModal({
-  open, heads, banks, onClose, onSaved,
+  open, heads, banks, onClose, onSaved, defaultDate,
 }: {
   open: boolean;
+  defaultDate?: string;
   heads: Rec[];
   banks: BankOption[];
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [date, setDate] = useState(todayISO());
+  const [date, setDate] = useState(defaultDate ?? todayISO());
   const [headId, setHeadId] = useState("");
   const [amount, setAmount] = useState("");
   const [mode, setMode] = useState<"cash" | "bank">("cash");
@@ -651,14 +852,15 @@ function ExpenseModal({
 }
 
 function TransferModal({
-  open, banks, onClose, onSaved,
+  open, banks, onClose, onSaved, defaultDate,
 }: {
   open: boolean;
+  defaultDate?: string;
   banks: BankOption[];
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [date, setDate] = useState(todayISO());
+  const [date, setDate] = useState(defaultDate ?? todayISO());
   const [fromType, setFromType] = useState<"cash" | "bank">("cash");
   const [fromBank, setFromBank] = useState("");
   const [toType, setToType] = useState<"cash" | "bank">("bank");
