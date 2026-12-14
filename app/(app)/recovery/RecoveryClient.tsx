@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -249,10 +250,10 @@ export default function RecoveryClient(props: {
       </div>
       <div className="filter-bar">
         <FormField label="Salesman">
-          <select value={props.salesmanId} onChange={(e) => router.push(`/recovery?salesman=${e.target.value}`)}>
+          <NavSelect value={props.salesmanId} onNavigate={(v) => router.push(`/recovery?salesman=${v}`)}>
             <option value="">All salesmen</option>
             {props.salesmen.map((sm) => <option key={s(sm.id)} value={s(sm.id)}>{s(sm.name)}</option>)}
-          </select>
+          </NavSelect>
         </FormField>
       </div>
       <div className="stat-grid">

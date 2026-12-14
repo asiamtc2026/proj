@@ -37,6 +37,18 @@ export function DateRangeFilter({
   const searchParams = useSearchParams();
   const [f, setF] = useState(from);
   const [t, setT] = useState(to);
+  // Optimistic preset highlight: activePreset is derived from server
+  // props, so on a slow connection the clicked preset would not light
+  // up (and the old one stays lit) until navigation lands — user
+  // clicks again and the navigations race. Light it immediately.
+  const [pickedPreset, setPickedPreset] = useState<string | null>(null);
+  const [prevRange, setPrevRange] = useState(`${from}|${to}`);
+  if (`${from}|${to}` !== prevRange) {
+    setPrevRange(`${from}|${to}`);
+    setPickedPreset(null);
+    setF(from);
+    setT(to);
+  }
 
   const apply = (nf: string, nt: string) => {
     const p = new URLSearchParams(searchParams.toString());
@@ -64,8 +76,8 @@ export function DateRangeFilter({
             <button
               key={p}
               type="button"
-              className={p === activePreset ? "btn btn-small btn-primary" : "btn btn-small"}
-              onClick={() => { const r = rangeFor(p); setF(r.from); setT(r.to); apply(r.from, r.to); }}
+              className={p === (pickedPreset ?? activePreset) ? "btn btn-small btn-primary" : "btn btn-small"}
+              onClick={() => { const r = rangeFor(p); setPickedPreset(p); setF(r.from); setT(r.to); apply(r.from, r.to); }}
             >
               {labels[p]}
             </button>
@@ -80,7 +92,7 @@ export function DateRangeFilter({
         <label>To</label>
         <input type="date" value={t} onChange={(e) => setT(e.target.value)} />
       </div>
-      <button type="button" className="btn btn-small btn-primary" onClick={() => apply(f, t)}>Apply</button>
+      <button type="button" className="btn btn-small btn-primary" onClick={() => { setPickedPreset("custom"); apply(f, t); }}>Apply</button>
     </div>
   );
 }

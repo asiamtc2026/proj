@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -259,10 +260,10 @@ export default function PartiesClient(props: {
         <p className="note">{isDealer ? "Items bought by the selected dealer/customer." : "Items bought from the selected supplier, with rates for comparison."}</p>
         <div className="filter-bar">
           <FormField label={isDealer ? "Dealer / Customer" : "Supplier"}>
-            <select value={props.historyParty} onChange={(e) => router.push(`/parties?tab=${tab}&party=${e.target.value}`)}>
+            <NavSelect value={props.historyParty} onNavigate={(v) => router.push(`/parties?tab=${tab}&party=${v}`)}>
               <option value="">Select…</option>
               {options.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
-            </select>
+            </NavSelect>
           </FormField>
         </div>
         {props.historyParty ? (

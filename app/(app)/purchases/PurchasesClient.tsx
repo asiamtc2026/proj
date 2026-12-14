@@ -13,6 +13,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import InvoiceEditor from "@/components/InvoiceEditor";
 import { ConfirmDialog, Modal } from "@/components/Modal";
+import { stripQueryParams } from "@/components/NavSelect";
 import type { BankOption, PartyOption, ProductOption } from "@/components/Pickers";
 import { fmtDate, fmtMoney, fmtNum, todayISO } from "@/components/format";
 import { errText, type ActionResult } from "@/components/contract";
@@ -97,7 +98,9 @@ export default function PurchasesClient(props: {
     </>
   );
 
-  const viewModal = props.detail && props.viewId ? (
+  const [dismissedView, setDismissedView] = useState<string | null>(null);
+  const [dismissedReturn, setDismissedReturn] = useState<string | null>(null);
+  const viewModal = props.detail && props.viewId && dismissedView !== props.viewId ? (
     <PurchaseView
       detail={props.detail}
       partyName={partyName(props.detail.invoice.party_id)}
@@ -105,7 +108,7 @@ export default function PurchasesClient(props: {
       canCancel={props.canCancel}
       canPrint={props.canPrint}
       seeCost={props.seeCost}
-      onClose={() => router.push(`/purchases?tab=${tab}&from=${props.from}&to=${props.to}`)}
+      onClose={() => { setDismissedView(props.viewId); stripQueryParams("view"); }}
       onCancel={() => setCancelTarget(props.detail!.invoice)}
       onReturn={() => setReturnOpen(true)}
       onCancelReturn={(ret) => { setCancelReturnTarget(ret); setCancelReturnReason(""); }}
@@ -114,10 +117,10 @@ export default function PurchasesClient(props: {
 
   const returnModal = props.detail ? (
     <PurchaseReturnEditor
-      open={returnOpen || (tab === "returns" && Boolean(props.returnInvoiceId))}
+      open={returnOpen || (tab === "returns" && Boolean(props.returnInvoiceId) && dismissedReturn !== props.returnInvoiceId)}
       detail={props.detail}
       productName={productName}
-      onClose={() => { setReturnOpen(false); if (tab === "returns") router.push("/purchases?tab=returns"); }}
+      onClose={() => { setReturnOpen(false); setDismissedReturn(props.returnInvoiceId); stripQueryParams("invoice"); }}
       onSaved={() => { setReturnOpen(false); toast("Purchase return saved."); router.refresh(); }}
     />
   ) : null;

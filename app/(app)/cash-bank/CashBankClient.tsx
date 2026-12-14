@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -359,9 +360,9 @@ export default function CashBankClient(props: {
           <h2>Bank Reconciliation</h2>
           <div className="filter-bar">
             <FormField label="Bank Account">
-              <select value={props.bankId} onChange={(e) => router.push(`/cash-bank?tab=reconciliation&bank=${e.target.value}&from=${props.from}&to=${props.to}`)}>
+              <NavSelect value={props.bankId} onNavigate={(v) => router.push(`/cash-bank?tab=reconciliation&bank=${v}&from=${props.from}&to=${props.to}`)}>
                 {props.banks.map((b) => <option key={s(b.id)} value={s(b.id)}>{s(b.bank_name)} — {s(b.account_title)}</option>)}
-              </select>
+              </NavSelect>
             </FormField>
           </div>
           <div className="stat-grid">
@@ -558,18 +559,14 @@ function BookPattern(props: {
       <div className="book-head">
         <label className="book-account">
           <span>{isBank ? "Bank A/C:" : "Cash A/C:"}</span>
-          <select
-            value={props.bookAccount}
-            aria-label="Book account"
-            onChange={(e) => go(props.bookDate, e.target.value)}
-          >
+          <NavSelect value={props.bookAccount} ariaLabel="Book account" onNavigate={(v) => go(props.bookDate, v)}>
             {props.allowCash && <option value="cash">CASH — Cash in Hand</option>}
             {props.banks.map((b) => (
               <option key={s(b.id)} value={s(b.id)}>
                 {s(b.account_no)} — {s(b.bank_name)} ({s(b.account_title)})
               </option>
             ))}
-          </select>
+          </NavSelect>
         </label>
         <div className="book-balances">
           <span>Opening: <b>{fmtMoney(props.opening)}</b></span>

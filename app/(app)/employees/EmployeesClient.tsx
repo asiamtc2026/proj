@@ -13,6 +13,8 @@ import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import { Modal } from "@/components/Modal";
+import { stripQueryParams } from "@/components/NavSelect";
+import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, type BankOption } from "@/components/Pickers";
 import PrintButton from "@/components/PrintButton";
 import { fmtDate, fmtMoney, monthLabel, todayISO } from "@/components/format";
@@ -149,7 +151,7 @@ export default function EmployeesClient(props: {
 
   const cols: Column<Rec>[] = [
     { key: "code", label: "Code", value: (r) => s(r.code) },
-    { key: "name", label: "Employee", value: (r) => s(r.name), render: (r) => <span><button type="button" className="btn btn-small btn-ghost" onClick={() => { setProfileId(s(r.id)); router.push(`/employees?employee=${s(r.id)}`); }}>{s(r.name)}</button>{r.designation ? <div className="muted">{s(r.designation)}{r.department ? ` · ${s(r.department)}` : ""}</div> : null}</span> },
+    { key: "name", label: "Employee", value: (r) => s(r.name), render: (r) => <span><button type="button" className="btn btn-small btn-ghost" onClick={() => { setProfileId(s(r.id)); window.history.replaceState(null, "", `/employees?employee=${s(r.id)}`); }}>{s(r.name)}</button>{r.designation ? <div className="muted">{s(r.designation)}{r.department ? ` · ${s(r.department)}` : ""}</div> : null}</span> },
     { key: "phone", label: "Phone", value: (r) => s(r.phone) },
     { key: "joining", label: "Joining", value: (r) => s(r.joining_date), render: (r) => fmtDate(s(r.joining_date)) },
     { key: "type", label: "Salary Type", value: (r) => s(r.salary_type) },
@@ -181,7 +183,7 @@ export default function EmployeesClient(props: {
       {!props.seeSalary && <p className="note">Salary figures are hidden for your role.</p>}
       <DataTable rows={props.employees} columns={cols} exportName="employees" canExport={props.canExport} emptyText="No employees yet." />
       {profile && (
-        <Modal open onClose={() => { setProfileId(null); router.push("/employees"); }} title={`Employee — ${s(profile.employee.name)}`} size="wide">
+        <Modal open onClose={() => { setProfileId(null); stripQueryParams("employee"); }} title={`Employee — ${s(profile.employee.name)}`} size="wide">
           <div className="form-grid" style={{ fontSize: 14 }}>
             <div><b>Code:</b> {s(profile.employee.code)}</div>
             <div><b>CNIC:</b> {s(profile.employee.cnic) || "—"}</div>
@@ -239,7 +241,7 @@ export default function EmployeesClient(props: {
             </div>
           ) : <EmptyState text="No salaries generated yet." />}
           <div className="modal-foot">
-            <button type="button" className="btn btn-primary" onClick={() => { setProfileId(null); router.push("/employees"); }}>Close</button>
+            <button type="button" className="btn btn-primary" onClick={() => { setProfileId(null); stripQueryParams("employee"); }}>Close</button>
           </div>
         </Modal>
       )}
@@ -602,10 +604,10 @@ function AdvancesTab(props: {
       </div>
       <div className="filter-bar">
         <FormField label="Employee">
-          <select value={props.employeeId} onChange={(e) => router.push(`/employees?tab=advances&employee=${e.target.value}`)}>
+          <NavSelect value={props.employeeId} onNavigate={(v) => router.push(`/employees?tab=advances&employee=${v}`)}>
             <option value="">Select employee…</option>
             {props.employees.map((e) => <option key={s(e.id)} value={s(e.id)}>{s(e.name)}</option>)}
-          </select>
+          </NavSelect>
         </FormField>
       </div>
       {props.employeeId ? (

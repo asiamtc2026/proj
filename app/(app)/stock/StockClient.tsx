@@ -11,6 +11,7 @@ import { EmptyState, PrintShell } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import { Modal } from "@/components/Modal";
+import { NavSelect } from "@/components/NavSelect";
 import { ProductPicker, type ProductOption } from "@/components/Pickers";
 import PrintButton from "@/components/PrintButton";
 import { fmtDate, fmtMoney, fmtNum, todayISO } from "@/components/format";
@@ -165,10 +166,10 @@ export default function StockClient({
         {banners}
         <div className="filter-bar">
           <FormField label="Product">
-            <select value={productId} onChange={(e) => router.push(`/stock?tab=ledger&product=${e.target.value}`)}>
+            <NavSelect value={productId} onNavigate={(v) => router.push(`/stock?tab=ledger&product=${v}`)}>
               <option value="">Select a product…</option>
               {products.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.code)} — {s(p.name)}</option>)}
-            </select>
+            </NavSelect>
           </FormField>
           <FormField label="From"><input type="date" defaultValue={from} id="led-from" /></FormField>
           <FormField label="To"><input type="date" defaultValue={to} id="led-to" /></FormField>

@@ -13,6 +13,8 @@ import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import { Modal } from "@/components/Modal";
+import { stripQueryParams } from "@/components/NavSelect";
+import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, PartyPicker, type BankOption, type PartyOption } from "@/components/Pickers";
 import PrintButton from "@/components/PrintButton";
 import { daysBetween, fmtDate, fmtMoney, todayISO } from "@/components/format";
@@ -119,8 +121,10 @@ export default function ChequesClient(props: {
     },
   ];
 
-  const detailModal = props.detail && props.viewId ? (
-    <Modal open onClose={() => router.push(`/cheques?from=${props.from}&to=${props.to}`)} title={`Cheque ${s(props.detail.cheque.serial)}`} size="wide">
+  const [dismissedView, setDismissedView] = useState<string | null>(null);
+  const closeDetail = () => { setDismissedView(props.viewId); stripQueryParams("view"); };
+  const detailModal = props.detail && props.viewId && dismissedView !== props.viewId ? (
+    <Modal open onClose={closeDetail} title={`Cheque ${s(props.detail.cheque.serial)}`} size="wide">
       <div className="form-grid">
         <div><b>Party:</b> {partyName(props.detail.cheque.party_id)}</div>
         <div><b>Direction:</b> {s(props.detail.cheque.direction)}</div>
@@ -178,7 +182,7 @@ export default function ChequesClient(props: {
         <p className="note">No status events yet.</p>
       )}
       <div className="modal-foot">
-        <button type="button" className="btn btn-primary" onClick={() => router.push(`/cheques?from=${props.from}&to=${props.to}`)}>Close</button>
+        <button type="button" className="btn btn-primary" onClick={closeDetail}>Close</button>
       </div>
     </Modal>
   ) : null;
@@ -260,10 +264,10 @@ export default function ChequesClient(props: {
         <h2>Party-Wise Cheque Details</h2>
         <div className="filter-bar">
           <FormField label="Party">
-            <select value={props.partyId} onChange={(e) => router.push(`/cheques?tab=partywise&party=${e.target.value}`)}>
+            <NavSelect value={props.partyId} onNavigate={(v) => router.push(`/cheques?tab=partywise&party=${v}`)}>
               <option value="">Select party…</option>
               {props.parties.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
-            </select>
+            </NavSelect>
           </FormField>
           <PrintButton label="Print Party Cheques" />
         </div>

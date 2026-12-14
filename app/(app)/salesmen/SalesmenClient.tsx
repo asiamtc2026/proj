@@ -10,6 +10,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { FormField } from "@/components/Fields";
 import { Modal } from "@/components/Modal";
+import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, type BankOption } from "@/components/Pickers";
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { fmtDate, fmtMoney } from "@/components/format";
@@ -140,10 +141,10 @@ export default function SalesmenClient(props: {
         </div>
         <div className="filter-bar">
           <FormField label="Salesman">
-            <select value={props.salesmanId} onChange={(e) => router.push(`/salesmen?salesman=${e.target.value}&from=${props.from}&to=${props.to}`)}>
+            <NavSelect value={props.salesmanId} onNavigate={(v) => router.push(`/salesmen?salesman=${v}&from=${props.from}&to=${props.to}`)}>
               <option value="">Select salesman…</option>
               {props.salesmen.map((sm) => <option key={s(sm.id)} value={s(sm.id)}>{s(sm.name)}</option>)}
-            </select>
+            </NavSelect>
           </FormField>
         </div>
         <DateRangeFilter from={props.from} to={props.to} />

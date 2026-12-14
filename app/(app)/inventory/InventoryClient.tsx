@@ -18,6 +18,7 @@ import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
 import { ConfirmDialog, Modal } from "@/components/Modal";
+import { NavSelect } from "@/components/NavSelect";
 import PrintButton from "@/components/PrintButton";
 import { fmtDateTime, fmtMoney, fmtNum } from "@/components/format";
 import { errText, type ActionResult } from "@/components/contract";
@@ -353,13 +354,10 @@ export default function InventoryClient({
         {banners}
         <div className="filter-bar">
           <FormField label="Product">
-            <select
-              value={historyProductId}
-              onChange={(e) => router.push(`/inventory?tab=history&product=${e.target.value}`)}
-            >
+            <NavSelect value={historyProductId} onNavigate={(v) => router.push(`/inventory?tab=history&product=${v}`)}>
               <option value="">Select a product…</option>
               {products.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.code)} — {s(p.name)}</option>)}
-            </select>
+            </NavSelect>
           </FormField>
         </div>
         {historyProduct ? (

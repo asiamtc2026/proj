@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,6 +13,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { FormField } from "@/components/Fields";
 import { ConfirmDialog, Modal } from "@/components/Modal";
+import { stripQueryParams } from "@/components/NavSelect";
 import PrintButton from "@/components/PrintButton";
 import { fmtDate, fmtMoney, monthLabel, round2, todayISO } from "@/components/format";
 import { asRows, errText, pickArr, type ActionResult } from "@/components/contract";
@@ -156,8 +158,10 @@ export default function LedgerClient(props: {
     return null;
   };
 
-  const voucherModal = props.voucherDetail && props.viewId ? (
-    <Modal open onClose={() => router.push(`/ledger?tab=vouchers&from=${props.from}&to=${props.to}`)} title={`Voucher ${s(props.voucherDetail.voucher.number)}`} size="wide">
+  const [dismissedView, setDismissedView] = useState<string | null>(null);
+  const closeDetail = () => { setDismissedView(props.viewId); stripQueryParams("view"); };
+  const voucherModal = props.voucherDetail && props.viewId && dismissedView !== props.viewId ? (
+    <Modal open onClose={closeDetail} title={`Voucher ${s(props.voucherDetail.voucher.number)}`} size="wide">
       <div className="form-grid">
         <div><b>Type:</b> {VOUCHER_TYPES[s(props.voucherDetail.voucher.type)] ?? s(props.voucherDetail.voucher.type)}</div>
         <div><b>Date:</b> {fmtDate(s(props.voucherDetail.voucher.date))}</div>
@@ -193,7 +197,7 @@ export default function LedgerClient(props: {
         {props.canCancel && s(props.voucherDetail.voucher.source_type) === "manual" && s(props.voucherDetail.voucher.status) !== "cancelled" && (
           <button type="button" className="btn btn-danger" onClick={() => setCancelTarget(props.voucherDetail!.voucher)}>Cancel Voucher</button>
         )}
-        <button type="button" className="btn btn-primary" onClick={() => router.push(`/ledger?tab=vouchers&from=${props.from}&to=${props.to}`)}>Close</button>
+        <button type="button" className="btn btn-primary" onClick={closeDetail}>Close</button>
       </div>
     </Modal>
   ) : null;
@@ -238,22 +242,16 @@ export default function LedgerClient(props: {
   const targetPicker = (tab: string) => (
     <div className="filter-bar">
       <FormField label="Account">
-        <select
-          value={props.ledgerTarget}
-          onChange={(e) => router.push(`/ledger?tab=${tab}&target=${e.target.value}&from=${props.from}&to=${props.to}${props.fy ? `&fy=${props.fy}` : ""}`)}
-        >
+        <NavSelect value={props.ledgerTarget} onNavigate={(v) => router.push(`/ledger?tab=${tab}&target=${v}&from=${props.from}&to=${props.to}${props.fy ? `&fy=${props.fy}` : ""}`)}>
           <option value="">Select account…</option>
           {accountOptions.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
-        </select>
+        </NavSelect>
       </FormField>
       <FormField label="Or Party">
-        <select
-          value={props.parties.some((p) => s(p.id) === props.ledgerTarget) ? props.ledgerTarget : ""}
-          onChange={(e) => router.push(`/ledger?tab=${tab}&target=${e.target.value}&from=${props.from}&to=${props.to}${props.fy ? `&fy=${props.fy}` : ""}`)}
-        >
+        <NavSelect value={props.parties.some((p) => s(p.id) === props.ledgerTarget) ? props.ledgerTarget : ""} onNavigate={(v) => router.push(`/ledger?tab=${tab}&target=${v}&from=${props.from}&to=${props.to}${props.fy ? `&fy=${props.fy}` : ""}`)}>
           <option value="">Select party…</option>
           {props.parties.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
-        </select>
+        </NavSelect>
       </FormField>
     </div>
   );
@@ -287,10 +285,10 @@ export default function LedgerClient(props: {
           <div className="toolbar">
             <h2 style={{ margin: 0 }}>Vouchers</h2>
             <div className="spacer">
-              <select className="inp" style={{ width: "auto" }} value={props.vType} onChange={(e) => router.push(`/ledger?tab=vouchers&vtype=${e.target.value}&from=${props.from}&to=${props.to}`)} aria-label="Voucher type filter">
+              <NavSelect className="inp" style={{ width: "auto" }} value={props.vType} onNavigate={(v) => router.push(`/ledger?tab=vouchers&vtype=${v}&from=${props.from}&to=${props.to}`)} ariaLabel="Voucher type filter">
                 <option value="">All types</option>
                 {Object.entries(VOUCHER_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
+              </NavSelect>
               {props.canAdd && <button type="button" className="btn btn-primary" onClick={() => setJvOpen(true)}>+ New Journal Voucher</button>}
             </div>
           </div>
@@ -577,11 +575,11 @@ export default function LedgerClient(props: {
         </div>
         <div className="filter-bar">
           <FormField label="Financial Year (start year)">
-            <select value={props.fy || String(curFyStart)} onChange={(e) => router.push(`/ledger?tab=yearly&target=${props.ledgerTarget}&fy=${e.target.value}`)}>
+            <NavSelect value={props.fy || String(curFyStart)} onNavigate={(v) => router.push(`/ledger?tab=yearly&target=${props.ledgerTarget}&fy=${v}`)}>
               {[curFyStart - 2, curFyStart - 1, curFyStart, curFyStart + 1].map((y) => (
                 <option key={y} value={y}>FY {y}–{String(y + 1).slice(2)}</option>
               ))}
-            </select>
+            </NavSelect>
           </FormField>
         </div>
         {targetPicker("yearly")}
