@@ -19,6 +19,14 @@ export function Modal({
   size?: "md" | "wide" | "full";
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  // Callers pass inline onClose arrows, so its identity changes on every
+  // render (every keystroke in a form). Keep it in a ref: if the focus
+  // effect depended on it, typing would re-run the effect and throw focus
+  // back to the first field.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -32,7 +40,7 @@ export function Modal({
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab" || !box) return;
@@ -58,7 +66,7 @@ export function Modal({
       document.body.style.overflow = prevOverflow;
       previouslyFocused?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   const cls = size === "full" ? "modal-box full" : size === "wide" ? "modal-box wide" : "modal-box";
