@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -37,6 +38,7 @@ export default function PartyProfileClient(props: {
   const router = useRouter();
   const p = props.party;
   const pid = s(p.id);
+  const tab = useClientTab(props.tab, `/parties/${pid}`);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fuOpen, setFuOpen] = useState(false);
@@ -102,7 +104,7 @@ export default function PartyProfileClient(props: {
     </Modal>
   );
 
-  if (props.tab === "transactions") {
+  if (tab === "transactions") {
     return (
       <div className="card">
         {banners}
@@ -121,7 +123,7 @@ export default function PartyProfileClient(props: {
     );
   }
 
-  if (props.tab === "cheques") {
+  if (tab === "cheques") {
     const cols: Column<Rec>[] = [
       { key: "serial", label: "Serial", value: (r) => s(r.serial) },
       { key: "dir", label: "Direction", value: (r) => s(r.direction), render: (r) => <span className={s(r.direction) === "received" ? "badge badge-green" : "badge badge-blue"}>{s(r.direction) === "received" ? "Received" : "Issued"}</span> },
@@ -143,7 +145,7 @@ export default function PartyProfileClient(props: {
     );
   }
 
-  if (props.tab === "recovery") {
+  if (tab === "recovery") {
     const fuCols: Column<Rec>[] = [
       { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
       { key: "status", label: "Status", value: (r) => s(r.status), render: (r) => <StatusBadge status={s(r.status)} /> },
@@ -195,7 +197,7 @@ export default function PartyProfileClient(props: {
     );
   }
 
-  if (props.tab === "statement") {
+  if (tab === "statement") {
     const totalDebit = props.ledger.reduce((a, r) => a + n(r.debit), 0);
     const totalCredit = props.ledger.reduce((a, r) => a + n(r.credit), 0);
     return (

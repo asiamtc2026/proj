@@ -27,8 +27,8 @@ export default async function EmployeesPage({
     store.listEmployees(session).catch(() => []),
     store.listSalesmen(session).catch(() => []),
     store.listBankAccounts(session).catch(() => []),
-    tab === "attendance" ? store.getAttendanceSheet(session, month).catch(() => null) : Promise.resolve(null),
-    tab === "salary" ? store.listSalaries(session, month).catch(() => []) : Promise.resolve([]),
+    store.getAttendanceSheet(session, month).catch(() => null),
+    store.listSalaries(session, month).catch(() => []),
   ]);
 
   // Build the monthly matrix rows the client renders: one row per employee

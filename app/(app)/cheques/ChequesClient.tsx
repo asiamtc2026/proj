@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -40,6 +41,7 @@ export default function ChequesClient(props: {
   canExport: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/cheques");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState<null | "received" | "issued">(null);
@@ -251,7 +253,7 @@ export default function ChequesClient(props: {
     </Modal>
   ) : null;
 
-  if (props.tab === "partywise") {
+  if (tab === "partywise") {
     return (
       <div className="card">
         {banners}

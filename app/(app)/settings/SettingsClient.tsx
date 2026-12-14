@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
@@ -45,11 +46,12 @@ export default function SettingsClient(props: {
   canEdit: boolean;
   canExport: boolean;
 }) {
-  if (props.tab === "roles") return <RolesTab {...props} />;
-  if (props.tab === "users") return <UsersTab {...props} />;
-  if (props.tab === "heads") return <HeadsTab {...props} />;
-  if (props.tab === "backup") return <BackupTab {...props} />;
-  if (props.tab === "audit") return <AuditTab {...props} />;
+  const tab = useClientTab(props.tab, "/settings");
+  if (tab === "roles") return <RolesTab {...props} />;
+  if (tab === "users") return <UsersTab {...props} />;
+  if (tab === "heads") return <HeadsTab {...props} />;
+  if (tab === "backup") return <BackupTab {...props} />;
+  if (tab === "audit") return <AuditTab {...props} />;
   return <GeneralTab {...props} />;
 }
 

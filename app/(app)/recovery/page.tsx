@@ -28,9 +28,7 @@ export default async function RecoveryPage({
   const [pendingRaw, followups, historyRaw, partiesRes, salesmen, banks] = await Promise.all([
     store.getRecoveryPending(session, salesmanId ? { salesmanId } : {}).catch(() => []),
     store.listFollowUps(session, {}).catch(() => []),
-    tab === "history"
-      ? store.getRecoveryHistory(session, { from, to, partyId: partyId || undefined }).catch(() => [])
-      : Promise.resolve([]),
+    store.getRecoveryHistory(session, { from, to, partyId: partyId || undefined }).catch(() => []),
     store.listParties(session, { page: 1, pageSize: 200, status: "all" }).catch(() => null),
     store.listSalesmen(session).catch(() => []),
     store.listBankAccounts(session).catch(() => []),

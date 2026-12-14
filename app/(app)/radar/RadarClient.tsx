@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -41,6 +42,7 @@ export default function RadarClient(props: {
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/radar");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [severity, setSeverity] = useState("all");
@@ -68,7 +70,7 @@ export default function RadarClient(props: {
     else setError(errText(res, "Could not mark the alert read."));
   };
 
-  if (props.tab === "settings") {
+  if (tab === "settings") {
     return <RadarSettings settings={props.settings} isAdmin={props.isAdmin} banners={banners} />;
   }
 

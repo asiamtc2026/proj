@@ -33,7 +33,7 @@ export default async function SettingsPage({
     store.listSalesmen(session).catch(() => []),
     store.listAccounts(session).catch(() => []),
     store.getTrialBalance(session, { from, to }).catch(() => null),
-    tab === "audit" && isAdmin
+    isAdmin
       ? store.getAuditLog(session, { from, to, entity: auditEntity || undefined, page: 1, pageSize: 200 }).catch(() => null)
       : Promise.resolve(null),
   ]);

@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -38,6 +39,7 @@ export default function RecoveryClient(props: {
   canExport: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/recovery");
   const [reminderParty, setReminderParty] = useState<Rec | null>(null);
   const [fuOpen, setFuOpen] = useState(false);
   const [fuParty, setFuParty] = useState("");
@@ -107,7 +109,7 @@ export default function RecoveryClient(props: {
     />
   );
 
-  if (props.tab === "receive") {
+  if (tab === "receive") {
     return (
       <div className="card">
         <h2>Receive Payment</h2>
@@ -142,7 +144,7 @@ export default function RecoveryClient(props: {
     );
   }
 
-  if (props.tab === "followups") {
+  if (tab === "followups") {
     const todayList = props.followups.filter((f) => {
       const next = s(f.next_followup_date);
       const promise = s(f.promise_date);
@@ -185,7 +187,7 @@ export default function RecoveryClient(props: {
     );
   }
 
-  if (props.tab === "history") {
+  if (tab === "history") {
     const cols: Column<Rec>[] = [
       { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
       { key: "voucher", label: "Voucher", value: (r) => s(r.voucher_number ?? r.number), render: (r) => <Link href={`/ledger?tab=vouchers&view=${s(r.voucher_id ?? r.id)}`}>{s(r.voucher_number ?? r.number)}</Link> },

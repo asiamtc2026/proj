@@ -27,9 +27,9 @@ export default async function PartiesPage({
   const [partiesRes, salesmen, agingCustomers, agingSuppliers, deadRes] = await Promise.all([
     store.listParties(session, { type: type || undefined, page: 1, pageSize: 200, status: "all" }).catch(() => null),
     store.listSalesmen(session).catch(() => []),
-    tab === "aging" ? store.getAging(session, "customer").catch(() => []) : Promise.resolve([]),
-    tab === "aging" ? store.getAging(session, "supplier").catch(() => []) : Promise.resolve([]),
-    tab === "dead" ? store.getDeadParties(session, deadDays).catch(() => []) : Promise.resolve([]),
+    store.getAging(session, "customer").catch(() => []),
+    store.getAging(session, "supplier").catch(() => []),
+    store.getDeadParties(session, deadDays).catch(() => []),
   ]);
 
   const aging = [

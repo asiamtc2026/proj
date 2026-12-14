@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -49,6 +50,7 @@ export default function SalesClient(props: {
   mySalesmanId: string | null;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/sales");
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,7 +113,7 @@ export default function SalesClient(props: {
       canCancel={props.canCancel}
       canPrint={props.canPrint}
       seeCost={props.seeCost}
-      onClose={() => router.push(`/sales?tab=${props.tab}&from=${props.from}&to=${props.to}`)}
+      onClose={() => router.push(`/sales?tab=${tab}&from=${props.from}&to=${props.to}`)}
       onCancel={() => setCancelTarget(props.detail!.invoice)}
       onReturn={() => setReturnOpen(true)}
       onCancelReturn={(ret) => { setCancelReturnTarget(ret); setCancelReturnReason(""); }}
@@ -121,10 +123,10 @@ export default function SalesClient(props: {
 
   const returnModal = props.detail ? (
     <ReturnEditor
-      open={returnOpen || (props.tab === "returns" && Boolean(props.returnInvoiceId))}
+      open={returnOpen || (tab === "returns" && Boolean(props.returnInvoiceId))}
       detail={props.detail}
       productName={productName}
-      onClose={() => { setReturnOpen(false); if (props.tab === "returns") router.push("/sales?tab=returns"); }}
+      onClose={() => { setReturnOpen(false); if (tab === "returns") router.push("/sales?tab=returns"); }}
       onSaved={() => { setReturnOpen(false); toast("Sales return saved."); router.refresh(); }}
     />
   ) : null;
@@ -173,7 +175,7 @@ export default function SalesClient(props: {
     />
   );
 
-  if (props.tab === "returns") {
+  if (tab === "returns") {
     const posted = props.sales.filter((r) => s(r.status) !== "cancelled");
     const cols: Column<Rec>[] = [
       { key: "number", label: "Invoice", value: (r) => s(r.number) },

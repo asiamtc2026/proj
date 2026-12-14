@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -20,7 +21,7 @@ const s = (v: unknown) => String(v ?? "");
 const n = (v: unknown) => Number(v ?? 0);
 
 export default function StockClient({
-  tab, summary, summaryTotals, products, ledger, productId, asOf, filter, from, to,
+  tab: initialTab, summary, summaryTotals, products, ledger, productId, asOf, filter, from, to,
   canAdd, canExport, seeCost,
 }: {
   tab: string;
@@ -38,6 +39,7 @@ export default function StockClient({
   seeCost: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(initialTab, "/stock");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stockFilter, setStockFilter] = useState(filter || "all");

@@ -72,31 +72,7 @@ export function EmptyState({
   );
 }
 
-export function Tabs({
-  tabs,
-  active,
-  base,
-  extra = {},
-}: {
-  tabs: { key: string; label: string }[];
-  active: string;
-  base: string;
-  extra?: Record<string, string>;
-}) {
-  const qs = (key: string) => {
-    const p = new URLSearchParams({ ...extra, tab: key });
-    return `${base}?${p.toString()}`;
-  };
-  return (
-    <nav className="tabs" aria-label="Tabs">
-      {tabs.map((t) => (
-        <Link key={t.key} href={qs(t.key)} prefetch={false} className={t.key === active ? "tab active" : "tab"}>
-          {t.label}
-        </Link>
-      ))}
-    </nav>
-  );
-}
+export { Tabs } from "./Tabs";
 
 export function PrintShell({
   title,

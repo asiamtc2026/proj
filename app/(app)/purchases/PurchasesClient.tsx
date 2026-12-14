@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -43,6 +44,7 @@ export default function PurchasesClient(props: {
   seeCost: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/purchases");
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -103,7 +105,7 @@ export default function PurchasesClient(props: {
       canCancel={props.canCancel}
       canPrint={props.canPrint}
       seeCost={props.seeCost}
-      onClose={() => router.push(`/purchases?tab=${props.tab}&from=${props.from}&to=${props.to}`)}
+      onClose={() => router.push(`/purchases?tab=${tab}&from=${props.from}&to=${props.to}`)}
       onCancel={() => setCancelTarget(props.detail!.invoice)}
       onReturn={() => setReturnOpen(true)}
       onCancelReturn={(ret) => { setCancelReturnTarget(ret); setCancelReturnReason(""); }}
@@ -112,10 +114,10 @@ export default function PurchasesClient(props: {
 
   const returnModal = props.detail ? (
     <PurchaseReturnEditor
-      open={returnOpen || (props.tab === "returns" && Boolean(props.returnInvoiceId))}
+      open={returnOpen || (tab === "returns" && Boolean(props.returnInvoiceId))}
       detail={props.detail}
       productName={productName}
-      onClose={() => { setReturnOpen(false); if (props.tab === "returns") router.push("/purchases?tab=returns"); }}
+      onClose={() => { setReturnOpen(false); if (tab === "returns") router.push("/purchases?tab=returns"); }}
       onSaved={() => { setReturnOpen(false); toast("Purchase return saved."); router.refresh(); }}
     />
   ) : null;
@@ -164,7 +166,7 @@ export default function PurchasesClient(props: {
     />
   );
 
-  if (props.tab === "returns") {
+  if (tab === "returns") {
     const posted = props.purchases.filter((r) => s(r.status) !== "cancelled");
     const cols: Column<Rec>[] = [
       { key: "number", label: "Purchase No.", value: (r) => s(r.number) },

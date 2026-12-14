@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -57,6 +58,7 @@ export default function LedgerClient(props: {
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/ledger");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -257,7 +259,7 @@ export default function LedgerClient(props: {
   );
 
   /* ---------------- Tabs ---------------- */
-  if (props.tab === "vouchers") {
+  if (tab === "vouchers") {
     const cols: Column<Rec>[] = [
       { key: "number", label: "Voucher No.", value: (r) => s(r.number), render: (r) => <Link href={`/ledger?tab=vouchers&view=${s(r.id)}&from=${props.from}&to=${props.to}`}>{s(r.number)}</Link> },
       { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
@@ -352,7 +354,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "ledger") {
+  if (tab === "ledger") {
     return (
       <div>
         {dateFilter}
@@ -379,7 +381,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "tb") {
+  if (tab === "tb") {
     const totalDebit = props.tbTotals ? n(props.tbTotals.debit ?? props.tbTotals.total_debit) : props.tbRows.reduce((a, r) => a + n(r.debit), 0);
     const totalCredit = props.tbTotals ? n(props.tbTotals.credit ?? props.tbTotals.total_credit) : props.tbRows.reduce((a, r) => a + n(r.credit), 0);
     const cols: Column<Rec>[] = [
@@ -419,7 +421,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "pl") {
+  if (tab === "pl") {
     if (!props.seeProfit) {
       return <div className="card"><EmptyState text="Profit figures are hidden for your role." /></div>;
     }
@@ -477,7 +479,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "bs") {
+  if (tab === "bs") {
     const section = (title: string, rows: Rec[]) => (
       <div key={title}>
         <h3 style={{ marginTop: 14 }}>{title}</h3>
@@ -553,7 +555,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "yearly") {
+  if (tab === "yearly") {
     const months = asRows<Rec>(props.yearly.months ?? props.yearly.monthly ?? []);
     const lines = pickArr<Rec>(props.yearly, "lines", "entries");
     const opening = n(props.yearly.opening_balance ?? props.yearly.opening);
@@ -605,7 +607,7 @@ export default function LedgerClient(props: {
     );
   }
 
-  if (props.tab === "periods") {
+  if (tab === "periods") {
     const now = new Date();
     const fyStartYear = now.getMonth() + 1 >= props.fyStartMonth ? now.getFullYear() : now.getFullYear() - 1;
     const months: { year: number; month: number; ym: string }[] = [];

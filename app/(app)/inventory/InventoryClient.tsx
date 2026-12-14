@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -37,7 +38,7 @@ function emptyProduct(): Rec {
 }
 
 export default function InventoryClient({
-  tab, products, categories, units, priceHistory, historyProduct, historyProductId,
+  tab: initialTab, products, categories, units, priceHistory, historyProduct, historyProductId,
   canAdd, canEdit, canExport, seeCost,
 }: {
   tab: string;
@@ -53,6 +54,7 @@ export default function InventoryClient({
   seeCost: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(initialTab, "/inventory");
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

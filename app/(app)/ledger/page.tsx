@@ -96,10 +96,10 @@ export default async function LedgerPage({
   }
 
   let pl: unknown = {};
-  if (tab === "pl") pl = (await store.getProfitLoss(session, { from, to }).catch(() => null)) ?? {};
+  pl = (await store.getProfitLoss(session, { from, to }).catch(() => null)) ?? {};
 
   let bs: unknown = {};
-  if (tab === "bs") bs = (await store.getBalanceSheet(session, asOf).catch(() => null)) ?? {};
+  bs = (await store.getBalanceSheet(session, asOf).catch(() => null)) ?? {};
 
   let yearly: unknown = {};
   if (tab === "yearly" && ledgerTarget) {

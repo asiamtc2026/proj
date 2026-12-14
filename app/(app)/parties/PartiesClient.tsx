@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -44,6 +45,7 @@ export default function PartiesClient(props: {
   canExport: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/parties");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
@@ -194,7 +196,7 @@ export default function PartiesClient(props: {
     />
   );
 
-  if (props.tab === "aging") {
+  if (tab === "aging") {
     const cols: Column<Rec>[] = [
       { key: "party", label: "Party", value: (r) => s(r.name ?? r.party_name), render: (r) => <Link href={`/parties/${s(r.party_id ?? r.id)}`}>{s(r.name ?? r.party_name)}</Link> },
       { key: "type", label: "Type", value: (r) => TYPE_LABELS[s(r.type)] ?? s(r.type) },
@@ -217,7 +219,7 @@ export default function PartiesClient(props: {
     );
   }
 
-  if (props.tab === "dead") {
+  if (tab === "dead") {
     const cols: Column<Rec>[] = [
       { key: "party", label: "Party", value: (r) => s(r.name ?? r.party_name), render: (r) => <Link href={`/parties/${s(r.party_id ?? r.id)}`}>{s(r.name ?? r.party_name)}</Link> },
       { key: "type", label: "Type", value: (r) => TYPE_LABELS[s(r.type)] ?? s(r.type) },
@@ -239,8 +241,8 @@ export default function PartiesClient(props: {
     );
   }
 
-  if (props.tab === "dealer" || props.tab === "supplier") {
-    const isDealer = props.tab === "dealer";
+  if (tab === "dealer" || tab === "supplier") {
+    const isDealer = tab === "dealer";
     const options = props.parties.filter((p) => (isDealer ? ["dealer", "customer", "both"].includes(s(p.type)) : ["supplier", "both"].includes(s(p.type))));
     const cols: Column<Rec>[] = [
       { key: "product", label: "Product", value: (r) => s(r.product_name ?? r.name) },
@@ -257,7 +259,7 @@ export default function PartiesClient(props: {
         <p className="note">{isDealer ? "Items bought by the selected dealer/customer." : "Items bought from the selected supplier, with rates for comparison."}</p>
         <div className="filter-bar">
           <FormField label={isDealer ? "Dealer / Customer" : "Supplier"}>
-            <select value={props.historyParty} onChange={(e) => router.push(`/parties?tab=${props.tab}&party=${e.target.value}`)}>
+            <select value={props.historyParty} onChange={(e) => router.push(`/parties?tab=${tab}&party=${e.target.value}`)}>
               <option value="">Select…</option>
               {options.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
             </select>

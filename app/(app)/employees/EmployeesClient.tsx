@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -47,6 +48,7 @@ export default function EmployeesClient(props: {
   seeSalary: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/employees");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [empOpen, setEmpOpen] = useState(false);
@@ -135,13 +137,13 @@ export default function EmployeesClient(props: {
     </Modal>
   );
 
-  if (props.tab === "attendance") {
+  if (tab === "attendance") {
     return <AttendanceTab {...props} banners={banners} activeEmployees={activeEmployees} employeeModal={employeeModal} />;
   }
-  if (props.tab === "salary") {
+  if (tab === "salary") {
     return <SalaryTab {...props} banners={banners} bankOptions={bankOptions} empName={empName} employeeModal={employeeModal} />;
   }
-  if (props.tab === "advances") {
+  if (tab === "advances") {
     return <AdvancesTab {...props} banners={banners} empName={empName} bankOptions={bankOptions} employeeModal={employeeModal} />;
   }
 

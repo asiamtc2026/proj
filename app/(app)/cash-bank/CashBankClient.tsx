@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "@/components/Toast";
+import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -55,6 +56,7 @@ export default function CashBankClient(props: {
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const tab = useClientTab(props.tab, "/cash-bank");
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -174,7 +176,7 @@ export default function CashBankClient(props: {
 
   const bookPattern = (allowCash: boolean) => (
     <BookPattern
-      tab={props.tab}
+      tab={tab}
       from={props.from}
       to={props.to}
       bookDate={props.bookDate}
@@ -189,7 +191,7 @@ export default function CashBankClient(props: {
     />
   );
 
-  if (props.tab === "banks") {
+  if (tab === "banks") {
     const cols: Column<Rec>[] = [
       { key: "bank", label: "Bank", value: (r) => s(r.bank_name), render: (r) => <Link href={`/cash-bank?tab=banks&bank=${s(r.id)}&from=${props.from}&to=${props.to}`}>{s(r.bank_name)}</Link> },
       { key: "branch", label: "Branch", value: (r) => s(r.branch) },
@@ -225,8 +227,8 @@ export default function CashBankClient(props: {
     );
   }
 
-  if (props.tab === "receipts" || props.tab === "payments") {
-    const isReceipts = props.tab === "receipts";
+  if (tab === "receipts" || tab === "payments") {
+    const isReceipts = tab === "receipts";
     const rows = props.vouchers.filter((v) =>
       isReceipts ? ["cash_receipt", "bank_receipt"].includes(s(v.type)) : ["cash_payment", "bank_payment"].includes(s(v.type)),
     );
@@ -253,7 +255,7 @@ export default function CashBankClient(props: {
     );
   }
 
-  if (props.tab === "expenses") {
+  if (tab === "expenses") {
     const cols: Column<Rec>[] = [
       { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
       { key: "head", label: "Expense Head", value: (r) => headName(r.head_account_id) !== s(r.head_account_id) ? headName(r.head_account_id) : s(r.head_name ?? r.head_account_id) },
@@ -301,7 +303,7 @@ export default function CashBankClient(props: {
     );
   }
 
-  if (props.tab === "transfers") {
+  if (tab === "transfers") {
     const rows = props.vouchers.filter((v) => s(v.type) === "contra");
     const cols: Column<Rec>[] = [
       { key: "number", label: "Voucher", value: (r) => s(r.number), render: (r) => <Link href={`/ledger?tab=vouchers&view=${s(r.id)}`}>{s(r.number)}</Link> },
@@ -324,7 +326,7 @@ export default function CashBankClient(props: {
     );
   }
 
-  if (props.tab === "reconciliation") {
+  if (tab === "reconciliation") {
     const cols: Column<Rec>[] = [
       { key: "date", label: "Date", value: (r) => s(r.date), render: (r) => fmtDate(s(r.date)) },
       { key: "doc", label: "Voucher", value: (r) => s(r.voucher_number ?? r.number ?? r.doc_number), render: (r) => <span>{s(r.voucher_number ?? r.number ?? r.doc_number)}<div className="muted">{s(r.narration)}</div></span> },
@@ -375,7 +377,7 @@ export default function CashBankClient(props: {
     );
   }
 
-  if (props.tab === "dayclosing") {
+  if (tab === "dayclosing") {
     const dc = props.dayClosing ?? {};
     const systemCash = n(dc.system_cash ?? dc.system_balance ?? dc.cash_balance ?? props.cashClosing ?? 0);
     const countedSaved = dc.counted_cash !== undefined ? n(dc.counted_cash) : dc.counted !== undefined ? n(dc.counted) : null;
@@ -448,7 +450,17 @@ function BookPattern(props: {
   onDelete: (row: Rec) => void;
 }) {
   const router = useRouter();
-  const [year, month, day] = props.bookDate.split("-").map(Number);
+  // Optimistic month/date: highlight the clicked month/date immediately
+  // while the server loads that day — otherwise the old date stays lit
+  // for seconds and the user clicks again, landing back on the old day.
+  const [pendingDate, setPendingDate] = useState<string | null>(null);
+  const [prevBookDate, setPrevBookDate] = useState(props.bookDate);
+  if (props.bookDate !== prevBookDate) {
+    setPrevBookDate(props.bookDate);
+    setPendingDate(null);
+  }
+  const shownDate = pendingDate ?? props.bookDate;
+  const [year, month, day] = shownDate.split("-").map(Number);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const isBank = props.bookAccount !== "cash";
   const receipts = props.lines.filter((r) => n(r.debit) > 0);
@@ -457,6 +469,7 @@ function BookPattern(props: {
   const totalPayments = round2(payments.reduce((a, r) => a + n(r.credit), 0));
 
   const go = (date: string, account = props.bookAccount) => {
+    setPendingDate(date);
     const q = new URLSearchParams({ tab: props.tab, from: props.from, to: props.to, bookDate: date, bookAccount: account });
     if (account !== "cash") q.set("bank", account);
     router.push(`/cash-bank?${q.toString()}`);
