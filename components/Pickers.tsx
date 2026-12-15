@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { fmtMoney, fmtNum } from "./format";
 
 export interface PartyOption {
@@ -17,18 +17,57 @@ export interface PartyOption {
   active?: boolean;
 }
 
+
+// Keyboard-first autocomplete: Down/Up move the highlight, Enter picks,
+// Escape closes. The list is position:fixed (computed from the input rect)
+// so it is never clipped by a scrolling table — the old absolute list
+// inside .line-editor showed only 1-2 items.
+function usePickerKeys<T>(matches: T[], pick: (item: T) => void, setOpen: (o: boolean) => void) {
+  const [hi, setHi] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [rect, setRect] = useState<{ left: number; top: number; width: number } | null>(null);
+  const place = () => {
+    const el = inputRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const width = Math.min(Math.max(r.width, 400), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - r.bottom;
+    const top = below < 240 && r.top > below ? Math.max(8, r.top - Math.min(380, r.top - 8)) : r.bottom + 4;
+    setRect({ left, top, width });
+  };
+  useEffect(() => { setHi(0); }, [matches.length]);
+  useEffect(() => {
+    listRef.current?.querySelector(".picker-item.highlighted")?.scrollIntoView({ block: "nearest" });
+  }, [hi]);
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); place(); setHi((h) => Math.min(h + 1, matches.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+    else if (e.key === "Enter") {
+      if (matches[hi]) { e.preventDefault(); pick(matches[hi]); }
+    } else if (e.key === "Escape") { setOpen(false); }
+  };
+  const listStyle = rect ? { position: "fixed" as const, left: rect.left, top: rect.top, width: rect.width, maxHeight: 440 } : undefined;
+  return { hi, setHi, inputRef, listRef, place, onKeyDown, listStyle };
+}
+
 export function PartyPicker({
   parties,
   value,
   onChange,
   placeholder = "Search party by name or code…",
   required = false,
+  inputRef: outerRef,
+  onPicked,
 }: {
   parties: PartyOption[];
   value: string;
   onChange: (id: string, party?: PartyOption) => void;
   placeholder?: string;
   required?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
+  onPicked?: () => void;
 }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -41,28 +80,34 @@ export function PartyPicker({
     return list.slice(0, 30);
   }, [parties, q]);
 
+  const pick = (p: PartyOption) => { onChange(p.id, p); setOpen(false); setQ(""); onPicked?.(); };
+  const keys = usePickerKeys(matches, pick, setOpen);
   return (
     <div className="picker">
       <input
+        ref={(el) => { keys.inputRef.current = el; if (typeof outerRef === "function") outerRef(el); else if (outerRef) (outerRef as { current: HTMLInputElement | null }).current = el; }}
         type="text"
         value={open ? q : selected ? `${selected.name}${selected.code ? ` (${selected.code})` : ""}` : q}
         placeholder={placeholder}
         required={required && !value}
-        onFocus={() => { setOpen(true); setQ(""); }}
-        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onFocus={() => { setOpen(true); setQ(""); keys.place(); }}
+        onChange={(e) => { setQ(e.target.value); setOpen(true); keys.place(); }}
+        onKeyDown={keys.onKeyDown}
         onBlur={() => setTimeout(() => setOpen(false), 180)}
         aria-label="Party"
       />
       {open && (
-        <div className="picker-list">
+        <div className="picker-list" ref={keys.listRef} style={keys.listStyle}>
           {matches.length === 0 && <div className="picker-item">No party found.</div>}
-          {matches.map((p) => (
+          {matches.map((p, i) => (
             <button
               key={p.id}
               type="button"
-              className="picker-item"
+              tabIndex={-1}
+              className={`picker-item${i === keys.hi ? " highlighted" : ""}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { onChange(p.id, p); setOpen(false); setQ(""); }}
+              onMouseEnter={() => keys.setHi(i)}
+              onClick={() => pick(p)}
             >
               {p.name}
               <span className="sub">
@@ -107,6 +152,8 @@ export function ProductPicker({
   priceLevel,
   showCost = false,
   placeholder = "Search product by name, code or barcode…",
+  inputRef: outerRef,
+  onPicked,
 }: {
   products: ProductOption[];
   value: string;
@@ -114,6 +161,8 @@ export function ProductPicker({
   priceLevel?: string;
   showCost?: boolean;
   placeholder?: string;
+  inputRef?: Ref<HTMLInputElement>;
+  onPicked?: () => void;
 }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -126,27 +175,33 @@ export function ProductPicker({
     return list.slice(0, 30);
   }, [products, q]);
 
+  const pick = (p: ProductOption) => { onChange(p.id, p); setOpen(false); setQ(""); onPicked?.(); };
+  const keys = usePickerKeys(matches, pick, setOpen);
   return (
     <div className="picker">
       <input
+        ref={(el) => { keys.inputRef.current = el; if (typeof outerRef === "function") outerRef(el); else if (outerRef) (outerRef as { current: HTMLInputElement | null }).current = el; }}
         type="text"
         value={open ? q : selected ? selected.name : q}
         placeholder={placeholder}
-        onFocus={() => { setOpen(true); setQ(""); }}
-        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onFocus={() => { setOpen(true); setQ(""); keys.place(); }}
+        onChange={(e) => { setQ(e.target.value); setOpen(true); keys.place(); }}
+        onKeyDown={keys.onKeyDown}
         onBlur={() => setTimeout(() => setOpen(false), 180)}
         aria-label="Product"
       />
       {open && (
-        <div className="picker-list">
+        <div className="picker-list" ref={keys.listRef} style={keys.listStyle}>
           {matches.length === 0 && <div className="picker-item">No product found.</div>}
-          {matches.map((p) => (
+          {matches.map((p, i) => (
             <button
               key={p.id}
               type="button"
-              className="picker-item"
+              tabIndex={-1}
+              className={`picker-item${i === keys.hi ? " highlighted" : ""}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { onChange(p.id, p); setOpen(false); setQ(""); }}
+              onMouseEnter={() => keys.setHi(i)}
+              onClick={() => pick(p)}
             >
               {p.name}
               <span className="sub">

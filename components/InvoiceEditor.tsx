@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { FormField } from "./Fields";
 import { ConfirmDialog } from "./Modal";
 import { BankAccountPicker, PartyPicker, ProductPicker, priceForLevel, type BankOption, type PartyOption, type ProductOption } from "./Pickers";
@@ -59,8 +59,22 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [confirmKind, setConfirmKind] = useState<null | "credit" | "duplicate" | "cheque">(null);
+  // Keyboard flow refs: Date -> Customer -> Salesman -> Item -> Qty -> Rate -> next Item.
+  const partyInputRef = useRef<HTMLInputElement>(null);
+  const salesmanRef = useRef<HTMLSelectElement>(null);
+  const productRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const qtyRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const rateRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const focusSoon = (el: HTMLElement | null | undefined, select = false) =>
+    setTimeout(() => { el?.focus(); if (select && el instanceof HTMLInputElement) el.select(); }, 0);
+  // Sale invoices have no Payment/Discount sections (client order
+  // 2026-12-15): paid/discount stay 0 in the payload. Walk-in is the one
+  // exception — the backend requires walk-in to pay in full, so the
+  // Payment section appears only when Walk-in Customer is selected.
+
 
   const party = parties.find((p) => p.id === partyId);
+  const showPayment = !isSale || Boolean(party?.is_walkin);
   const unitName = (id: string) => units.find((u) => u.id === id)?.name ?? "";
   const productOf = (id: string) => products.find((p) => p.id === id);
 
@@ -144,6 +158,20 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
     const baseUnit = p.base_unit_id ?? "";
     const basePrice = isSale ? priceForLevel(p, party?.price_level) : p.cost_price ?? 0;
     setLine(i, { product_id: id, unit_id: baseUnit, rate: String(basePrice) });
+  };
+
+  const advanceFromRate = (i: number) => {
+    if (i === lines.length - 1) {
+      setLines([...lines, emptyLine()]);
+      setTimeout(() => productRefs.current[i + 1]?.focus(), 30);
+    } else {
+      focusSoon(productRefs.current[i + 1]);
+    }
+  };
+  const rateKey = (i: number) => (e: KeyboardEvent<HTMLInputElement>) => {
+    if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") {
+      if (lines[i].product_id) { e.preventDefault(); advanceFromRate(i); }
+    }
   };
 
   const changeUnit = (i: number, unitId: string) => {
@@ -230,11 +258,13 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
 
       <div className="form-section">{isSale ? "Sale Details" : "Purchase Details"}</div>
       <div className="form-grid">
-        <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
+        <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} onKeyDown={(e) => { if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); focusSoon(partyInputRef.current); } }} /></FormField>
         <FormField label={isSale ? "Customer" : "Supplier"} required>
           <PartyPicker
             parties={parties}
             value={partyId}
+            inputRef={partyInputRef}
+            onPicked={() => focusSoon(isSale ? salesmanRef.current : productRefs.current[0])}
             onChange={(id, p) => {
               setPartyId(id);
               if (isSale && p?.salesman_id) setSalesmanId(p.salesman_id);
@@ -251,7 +281,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         </FormField>
         {isSale && (
           <FormField label="Salesman">
-            <select value={salesmanId} onChange={(e) => setSalesmanId(e.target.value)}>
+            <select ref={salesmanRef} value={salesmanId} onChange={(e) => setSalesmanId(e.target.value)} onKeyDown={(e) => { if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); focusSoon(productRefs.current[0]); } }}>
               <option value="">No salesman</option>
               {salesmen.map((sm) => <option key={sm.id} value={sm.id}>{sm.name}</option>)}
             </select>
@@ -277,11 +307,11 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         <table>
           <thead>
             <tr>
-              <th style={{ minWidth: 220 }}>Product</th>
+              <th style={{ minWidth: 340 }}>Product</th>
               <th>Unit</th>
               <th>Qty</th>
               <th>Rate (Rs)</th>
-              <th>Disc %</th>
+              {!isSale && <th>Disc %</th>}
               <th>Amount</th>
               <th></th>
             </tr>
@@ -295,7 +325,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               return (
                 <tr key={i}>
                   <td>
-                    <ProductPicker products={products} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} />
+                    <ProductPicker products={products} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} inputRef={(el) => { productRefs.current[i] = el; }} onPicked={() => focusSoon(qtyRefs.current[i], true)} />
                     {p && (
                       <div className="stock-note" style={short ? { color: "var(--red)", fontWeight: 700 } : undefined}>
                         Stock: {fmtNum(p.qty_on_hand ?? 0)}{needBase ? ` · This line: ${fmtNum(needBase)} base` : ""}
@@ -304,28 +334,29 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
                     )}
                   </td>
                   <td>
-                    <select value={l.unit_id} onChange={(e) => changeUnit(i, e.target.value)} disabled={!p}>
+                    <select tabIndex={-1} value={l.unit_id} onChange={(e) => changeUnit(i, e.target.value)} disabled={!p}>
                       {unitOptions(p).map((o) => (
                         <option key={o.unit_id} value={o.unit_id}>{unitName(o.unit_id)}{o.factor > 1 ? ` (×${o.factor})` : ""}</option>
                       ))}
                     </select>
                   </td>
-                  <td><input type="number" min="0" step="1" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></td>
-                  <td><input type="number" min="0" step="0.01" value={l.rate} readOnly={!rateEdit && isSale} onChange={(e) => setLine(i, { rate: e.target.value })} /></td>
-                  <td><input type="number" min="0" max="100" step="0.01" value={l.discount_pct} onChange={(e) => setLine(i, { discount_pct: e.target.value })} /></td>
+                  <td><input ref={(el) => { qtyRefs.current[i] = el; }} type="number" min="0" step="1" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} onKeyDown={(e) => { if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") { e.preventDefault(); focusSoon(rateRefs.current[i], true); } }} /></td>
+                  <td><input ref={(el) => { rateRefs.current[i] = el; }} type="number" min="0" step="0.01" value={l.rate} readOnly={!rateEdit && isSale} onChange={(e) => setLine(i, { rate: e.target.value })} onKeyDown={rateKey(i)} /></td>
+                  {!isSale && <td><input type="number" min="0" max="100" step="0.01" value={l.discount_pct} onChange={(e) => setLine(i, { discount_pct: e.target.value })} /></td>}
                   <td className="num">{fmtMoney(row?.amount ?? 0)}</td>
-                  <td><button type="button" className="btn btn-small" onClick={() => setLines(lines.length > 1 ? lines.filter((_, li) => li !== i) : [emptyLine()])}>Remove</button></td>
+                  <td><button type="button" tabIndex={-1} className="btn btn-small" onClick={() => setLines(lines.length > 1 ? lines.filter((_, li) => li !== i) : [emptyLine()])}>Remove</button></td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
-      <button type="button" className="btn btn-small" style={{ marginTop: 8 }} onClick={() => setLines([...lines, emptyLine()])}>+ Add Item</button>
+      <button type="button" tabIndex={-1} className="btn btn-small" style={{ marginTop: 8 }} onClick={() => { setLines([...lines, emptyLine()]); setTimeout(() => productRefs.current[lines.length]?.focus(), 30); }}>+ Add Item</button>
 
       <div className="form-grid" style={{ marginTop: 14 }}>
         <div>
           <div className="form-grid-3">
+            {!isSale && (<>
             <FormField label="Invoice Discount">
               <select value={invDiscMode} onChange={(e) => setInvDiscMode(e.target.value as "pct" | "amount")}>
                 <option value="pct">Percent %</option>
@@ -335,6 +366,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
             <FormField label={invDiscMode === "pct" ? "Discount %" : "Discount Amount"}>
               <input type="number" min="0" step="0.01" value={invDisc} onChange={(e) => setInvDisc(e.target.value)} />
             </FormField>
+            </>)}
             {isSale && (
               <FormField label="Other Charges (freight etc.)">
                 <input type="number" min="0" step="0.01" value={otherCharges} onChange={(e) => setOtherCharges(e.target.value)} />
@@ -362,6 +394,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
             </div>
           )}
 
+          {showPayment && (<>
           <div className="form-section">Payment</div>
           <div className="form-grid-3">
             <FormField label="Paid Cash (Rs)"><input type="number" min="0" step="0.01" value={paidCash} onChange={(e) => setPaidCash(e.target.value)} /></FormField>
@@ -382,17 +415,18 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               <FormField label="Due Date"><input type="date" value={cheque.due_date} onChange={(e) => setCheque({ ...cheque, due_date: e.target.value })} /></FormField>
             </div>
           )}
+          </>)}
           <FormField label="Remarks"><input value={remarks} onChange={(e) => setRemarks(e.target.value)} /></FormField>
         </div>
 
         <div className="totals-box card" style={{ padding: 14 }}>
           <div className="t-row"><span>Gross Total</span><span>{fmtMoney(computed.grossTotal)}</span></div>
-          <div className="t-row"><span>Line Discounts</span><span>- {fmtMoney(computed.lineDisc)}</span></div>
-          <div className="t-row"><span>Invoice Discount</span><span>- {fmtMoney(computed.invDiscAmt)}</span></div>
+          {!isSale && <div className="t-row"><span>Line Discounts</span><span>- {fmtMoney(computed.lineDisc)}</span></div>}
+          {!isSale && <div className="t-row"><span>Invoice Discount</span><span>- {fmtMoney(computed.invDiscAmt)}</span></div>}
           <div className="t-row"><span>{isSale ? "Other Charges" : "Additional Costs"}</span><span>+ {fmtMoney(computed.charges)}</span></div>
           {isSale && gstEnabled && <div className="t-row"><span>GST ({gstRate}%)</span><span>+ {fmtMoney(computed.gst)}</span></div>}
           <div className="t-row grand"><span>Grand Total</span><span>Rs {fmtMoney(computed.grand)}</span></div>
-          <div className="t-row"><span>Paid (cash/bank/cheque)</span><span>{fmtMoney(computed.paid)}</span></div>
+          {showPayment && <div className="t-row"><span>Paid (cash/bank/cheque)</span><span>{fmtMoney(computed.paid)}</span></div>}
           <div className="t-row"><span>{isSale ? "Balance (credit)" : "Balance payable"}</span><span className={computed.balance > 0 ? "warn" : "pos"}>{fmtMoney(computed.balance)}</span></div>
         </div>
       </div>
