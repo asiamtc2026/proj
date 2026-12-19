@@ -18,6 +18,7 @@ export type ModuleKey =
   | "parties"
   | "ledger"
   | "cashbank"
+  | "reports"
   | "employees"
   | "salesmen"
   | "recovery"
@@ -45,6 +46,7 @@ export const MODULE_KEYS: ModuleKey[] = [
   "parties",
   "ledger",
   "cashbank",
+  "reports",
   "employees",
   "salesmen",
   "recovery",

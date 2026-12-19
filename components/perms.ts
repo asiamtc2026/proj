@@ -5,6 +5,9 @@ import type { ActionKey, ModuleKey, SessionUser } from "@/lib/types";
 
 export function can(user: SessionUser | null | undefined, module: ModuleKey, action: ActionKey = "view"): boolean {
   if (!user) return false;
+  // Admin always can (matches lib/permissions.ts). This also keeps a newly
+  // added module visible to Admin before role perms in the DB list it.
+  if (user.role?.key === "admin") return true;
   const mods = user.role?.perms?.modules;
   if (!mods) return false;
   const list = mods[module];
@@ -27,6 +30,7 @@ export const NAV: { group: string; items: { href: string; label: string; module:
       { href: "/parties", label: "Parties", module: "parties" },
       { href: "/ledger", label: "Ledger", module: "ledger" },
       { href: "/cash-bank", label: "Cash & Bank", module: "cashbank" },
+      { href: "/reports", label: "Reports", module: "reports" },
     ],
   },
   {

@@ -496,3 +496,17 @@ input.inp:focus, select.inp:focus, textarea.inp:focus { outline: 2px solid var(-
 .book-date:hover { color: var(--text); background: var(--surface2); }
 .book-date.active { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
 .book-asof { padding-top: 8px; font-size: 13px; font-weight: 600; color: var(--red); }
+
+/* ---------- Reports module ---------- */
+@media print {
+  /* Report tables can be long: let the card flow across pages instead of
+     being pushed whole to the next sheet; headers repeat via thead. */
+  .report-card { break-inside: auto; border: none; padding: 0; margin-top: 10px; }
+  .report-card h2 { display: none; }
+  .stat-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat-card { padding: 8px 10px; }
+  .stat-value { font-size: 16px; }
+  .print-table { font-size: 11.5px; }
+  .print-table thead { display: table-header-group; }
+  .print-table tr { break-inside: avoid; }
+}

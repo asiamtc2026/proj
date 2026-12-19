@@ -199,6 +199,7 @@ export interface Store {
   getPartyCheques(user: SessionUser, partyId: string): Promise<Cheque[]>;
   getAlerts(user: SessionUser): Promise<Alert[]>;
   getDashboard(user: SessionUser, range?: rep.DateRange): Promise<ReturnType<typeof rep.dashboard>>;
+  getModuleReports(user: SessionUser, range: { from: string; to: string }): Promise<rep.ModuleReports>;
   getChatHistory(user: SessionUser): Promise<Db["chat_messages"]>;
   getPeriodLocks(user: SessionUser): Promise<Db["period_locks"]>;
 
@@ -691,6 +692,12 @@ abstract class BaseStore implements Store {
   }
   async getDashboard(user: SessionUser, range: rep.DateRange = {}) {
     return rep.dashboard(await this.loadDb(), user, range);
+  }
+  async getModuleReports(user: SessionUser, range: { from: string; to: string }) {
+    const { can } = await import("./permissions");
+    if (!can(user, "reports", "view"))
+      throw new DomainError("Your role cannot view Reports.");
+    return rep.moduleReports(await this.loadDb(), user, range);
   }
   async getChatHistory(user: SessionUser) {
     return (await this.loadDb()).chat_messages.filter((m) => m.user_id === user.id);
@@ -1741,6 +1748,16 @@ export async function getDashboard(
 ) {
   const user = await resolveUser(a);
   return getStore().getDashboard(user, isSessionUser(a) ? b : (a as rep.DateRange | undefined));
+}
+
+export async function getModuleReports(
+  a: SessionUser | { from: string; to: string },
+  b?: { from: string; to: string },
+) {
+  const user = await resolveUser(a);
+  const range = isSessionUser(a) ? b : (a as { from: string; to: string });
+  if (!range) throw new DomainError("Select a report period.");
+  return getStore().getModuleReports(user, range);
 }
 
 export async function getChatHistory(userOrId?: SessionUser | string) {

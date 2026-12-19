@@ -217,7 +217,7 @@ All ids string (uuid). Dates `YYYY-MM-DD`. Timestamps ISO strings.
 
 ```ts
 export type RoleKey = 'admin'|'accountant'|'sales'|'store'|'recovery'|'viewer';
-export type ModuleKey = 'dashboard'|'inventory'|'stock'|'sales'|'purchase'|'parties'|'ledger'|'cashbank'|'employees'|'salesmen'|'recovery'|'cheques'|'radar'|'chatbot'|'settings'|'audit';
+export type ModuleKey = 'dashboard'|'inventory'|'stock'|'sales'|'purchase'|'parties'|'ledger'|'cashbank'|'reports'|'employees'|'salesmen'|'recovery'|'cheques'|'radar'|'chatbot'|'settings'|'audit';
 export type ActionKey = 'view'|'add'|'edit'|'cancel'|'print'|'export'|'approve';
 export interface RolePerms { modules: Record<ModuleKey, ActionKey[]>; see_profit: boolean; see_cost: boolean; see_salary: boolean; see_ledger: boolean; rate_edit: boolean; max_discount_pct: number; }
 export interface Role { id: string; key: RoleKey; name: string; perms: RolePerms; is_system: boolean; }
@@ -349,6 +349,16 @@ sees only own salesman data where noted). Return plain JSON-able data.
   top products/customers, expense-by-category, radar counts (profit/cost
   fields null when role lacks see_profit)
 - getChatHistory(userId)
+- getModuleReports(user, {from,to}) → read-only A-to-Z reports (one
+  section per business module: sales, purchases, parties/customers,
+  vendors, cheques, receipts/payments, cash & bank + expenses, stock &
+  inventory, employees, salesmen, recovery, ledger trial balance/P&L/
+  balance sheet, radar). Each section is included only when the role can
+  view that module; profit/cost/salary/ledger figures follow the
+  see_profit/see_cost/see_salary/see_ledger flags; salesman-restricted
+  users are scoped to their own sales/parties/recovery. Totals use the
+  same domain helpers as the module pages (posted only; cancelled shown
+  separately). No schema change: computed from the Db snapshot.
 
 Implementation notes (as built):
 - lib/store.ts exports a `getStore()` Store object AND flat named read

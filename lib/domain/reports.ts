@@ -10,7 +10,14 @@ import type {
   SessionUser,
 } from "../types";
 import { addDays, daysBetween, todayPKT } from "../format";
-import { canSeeCost, canSeeProfit, isSalesmanRestricted } from "../permissions";
+import {
+  can,
+  canSeeCost,
+  canSeeLedger,
+  canSeeProfit,
+  canSeeSalary,
+  isSalesmanRestricted,
+} from "../permissions";
 import { fyLabel, fyRange, round2 } from "./money";
 import { replayProduct, stockState } from "./stock";
 import {
@@ -772,4 +779,971 @@ export function dashboard(db: Db, user: SessionUser, range: DateRange) {
     },
     fy: fyLabel(today, db.settings.fy_start_month),
   };
+}
+
+// ---------------------------------------------------------------------------
+// A-to-Z module reports (Reports page): one read-only section per business
+// module for a date period (daily / weekly / monthly / custom). Every figure
+// reuses the same helpers the module pages use, so totals reconcile with the
+// source lists: posted documents only in totals, cancelled documents are
+// listed and counted separately, invoice totals and money received/paid are
+// separate figures (never added together). A section is included only when
+// the role can view that module; profit/cost/salary/ledger figures follow
+// the see_* flags; salesman-restricted users see only their own
+// sales/parties/recovery/salesman rows.
+// ---------------------------------------------------------------------------
+
+export interface ReportStat {
+  label: string;
+  value: number | null;
+  money?: boolean;
+  hint?: string;
+}
+
+export interface ReportColumn {
+  key: string;
+  label: string;
+  numeric?: boolean;
+  money?: boolean;
+  date?: boolean;
+}
+
+export interface ReportTable {
+  key: string;
+  title: string;
+  columns: ReportColumn[];
+  rows: Record<string, string | number | null>[];
+  emptyText: string;
+}
+
+export interface ReportSection {
+  key: string;
+  label: string;
+  note?: string;
+  stats: ReportStat[];
+  tables: ReportTable[];
+}
+
+export interface ModuleReports {
+  range: { from: string; to: string };
+  sections: ReportSection[];
+}
+
+const sum = <T,>(rows: T[], key: string) =>
+  round2(
+    rows.reduce(
+      (s, r) => s + (Number((r as Record<string, unknown>)[key]) || 0),
+      0,
+    ),
+  );
+
+export function moduleReports(
+  db: Db,
+  user: SessionUser,
+  range: { from: string; to: string },
+): ModuleReports {
+  const { from, to } = range;
+  const inP = (date: string) => date >= from && date <= to;
+  const partyName = (id: string | null | undefined) =>
+    db.parties.find((p) => p.id === id)?.name ?? "";
+  const salesmanName = (id: string | null | undefined) =>
+    id ? (db.salesmen.find((s) => s.id === id)?.name ?? "") : "";
+  const scopedSalesman = isSalesmanRestricted(user) ? user.salesman_id : null;
+  const saleSalesman = (i: Db["sale_invoices"][number]) =>
+    i.salesman_id ?? db.parties.find((p) => p.id === i.party_id)?.salesman_id ?? null;
+  const postedVouchers = new Map(
+    db.vouchers.filter((v) => v.status === "posted").map((v) => [v.id, v]),
+  );
+  const glPeriod = db.gl_lines.filter(
+    (l) => postedVouchers.has(l.voucher_id) && inP(l.date),
+  );
+  const arId = acctByCode(db, ACCT.AR).id;
+  const apId = acctByCode(db, ACCT.AP).id;
+  // Money received from customers in the period (receipt vouchers only —
+  // the same basis as Recovery history / salesman collections). Cheques
+  // count here only once cleared (they post a bank receipt then).
+  const receiptsByParty = new Map<string, number>();
+  let receiptsTotal = 0;
+  for (const l of glPeriod) {
+    const v = postedVouchers.get(l.voucher_id);
+    if (!v || (v.type !== "cash_receipt" && v.type !== "bank_receipt")) continue;
+    if (l.account_id !== arId || l.credit <= 0) continue;
+    if (scopedSalesman && v.salesman_id !== scopedSalesman) continue;
+    receiptsTotal = round2(receiptsTotal + l.credit);
+    if (l.party_id)
+      receiptsByParty.set(l.party_id, round2((receiptsByParty.get(l.party_id) ?? 0) + l.credit));
+  }
+  // Money paid to suppliers in the period (payment vouchers, AP side).
+  const supplierPaymentsByParty = new Map<string, number>();
+  let supplierPaymentsTotal = 0;
+  for (const l of glPeriod) {
+    const v = postedVouchers.get(l.voucher_id);
+    if (!v || (v.type !== "cash_payment" && v.type !== "bank_payment")) continue;
+    if (l.account_id !== apId || l.debit <= 0) continue;
+    supplierPaymentsTotal = round2(supplierPaymentsTotal + l.debit);
+    if (l.party_id)
+      supplierPaymentsByParty.set(
+        l.party_id,
+        round2((supplierPaymentsByParty.get(l.party_id) ?? 0) + l.debit),
+      );
+  }
+
+  const sections: ReportSection[] = [];
+
+  // ---- Sales -------------------------------------------------------------
+  if (can(user, "sales", "view")) {
+    const invoices = db.sale_invoices
+      .filter((i) => inP(i.date) && (!scopedSalesman || saleSalesman(i) === scopedSalesman))
+      .sort((a, b) => (a.date === b.date ? (a.number < b.number ? -1 : 1) : a.date < b.date ? -1 : 1));
+    const posted = invoices.filter((i) => i.status === "posted");
+    const cancelled = invoices.filter((i) => i.status === "cancelled");
+    const returns = db.sale_returns
+      .filter((r) => {
+        if (!inP(r.date)) return false;
+        if (!scopedSalesman) return true;
+        const inv = db.sale_invoices.find((i) => i.id === r.invoice_id);
+        return inv !== undefined && saleSalesman(inv) === scopedSalesman;
+      })
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    const returnsPosted = returns.filter((r) => r.status === "posted");
+    const grand = sum(posted, "grand_total");
+    const returnsTotal = sum(returnsPosted, "total");
+    sections.push({
+      key: "sales",
+      label: "Sales",
+      note: "Invoice totals and money received are separate figures. Pending is the balance still open on these invoices today.",
+      stats: [
+        { label: "Invoices (posted)", value: posted.length },
+        { label: "Sales total (grand)", value: grand, money: true },
+        { label: "Sales returns", value: returnsTotal, money: true, hint: `${returnsPosted.length} return(s)` },
+        { label: "Net sales", value: round2(grand - returnsTotal), money: true },
+        { label: "Received from customers", value: receiptsTotal, money: true, hint: "Receipt vouchers in period" },
+        { label: "Pending on these invoices", value: round2(posted.reduce((s, i) => s + salePending(db, i.id), 0)), money: true },
+        { label: "Cancelled invoices", value: cancelled.length, hint: `Rs ${sum(cancelled, "grand_total").toLocaleString("en-PK")} excluded from totals` },
+      ],
+      tables: [
+        {
+          key: "sales-invoices",
+          title: "Sale invoices in period",
+          emptyText: "No sale invoices in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "number", label: "Invoice" },
+            { key: "party", label: "Party" },
+            { key: "salesman", label: "Salesman" },
+            { key: "gross", label: "Gross", numeric: true, money: true },
+            { key: "discount", label: "Discount", numeric: true, money: true },
+            { key: "grand", label: "Grand Total", numeric: true, money: true },
+            { key: "returned", label: "Returned", numeric: true, money: true },
+            { key: "pending", label: "Pending (now)", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: invoices.map((i) => ({
+            id: i.id, date: i.date, number: i.number, party: partyName(i.party_id),
+            salesman: salesmanName(saleSalesman(i)), gross: i.gross_total,
+            discount: i.discount_total, grand: i.grand_total,
+            returned: saleReturnedTotal(db, i.id), pending: salePending(db, i.id),
+            status: i.status,
+          })),
+        },
+        {
+          key: "sales-returns",
+          title: "Sales returns in period",
+          emptyText: "No sales returns in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "number", label: "Return" },
+            { key: "invoice", label: "Against Invoice" },
+            { key: "party", label: "Party" },
+            { key: "reason", label: "Reason" },
+            { key: "total", label: "Total", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: returns.map((r) => ({
+            id: r.id, date: r.date, number: r.number,
+            invoice: db.sale_invoices.find((i) => i.id === r.invoice_id)?.number ?? "",
+            party: partyName(r.party_id), reason: r.reason, total: r.total, status: r.status,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Purchases -----------------------------------------------------------
+  if (can(user, "purchase", "view")) {
+    const invoices = db.purchase_invoices
+      .filter((i) => inP(i.date))
+      .sort((a, b) => (a.date === b.date ? (a.number < b.number ? -1 : 1) : a.date < b.date ? -1 : 1));
+    const posted = invoices.filter((i) => i.status === "posted");
+    const cancelled = invoices.filter((i) => i.status === "cancelled");
+    const returns = db.purchase_returns
+      .filter((r) => inP(r.date))
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    const returnsPosted = returns.filter((r) => r.status === "posted");
+    const grand = sum(posted, "grand_total");
+    const returnsTotal = sum(returnsPosted, "total");
+    sections.push({
+      key: "purchases",
+      label: "Purchases",
+      note: "Purchase totals and money paid to suppliers are separate figures. Pending is the balance still open on these bills today.",
+      stats: [
+        { label: "Bills (posted)", value: posted.length },
+        { label: "Purchase total (grand)", value: grand, money: true },
+        { label: "Purchase returns", value: returnsTotal, money: true, hint: `${returnsPosted.length} return(s)` },
+        { label: "Net purchases", value: round2(grand - returnsTotal), money: true },
+        { label: "Paid to suppliers", value: supplierPaymentsTotal, money: true, hint: "Payment vouchers in period" },
+        { label: "Pending on these bills", value: round2(posted.reduce((s, i) => s + purchasePending(db, i.id), 0)), money: true },
+        { label: "Cancelled bills", value: cancelled.length, hint: `Rs ${sum(cancelled, "grand_total").toLocaleString("en-PK")} excluded from totals` },
+      ],
+      tables: [
+        {
+          key: "purchase-invoices",
+          title: "Purchase bills in period",
+          emptyText: "No purchase bills in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "number", label: "Bill" },
+            { key: "supplier", label: "Supplier / Vendor" },
+            { key: "supplier_bill", label: "Supplier Bill No." },
+            { key: "gross", label: "Gross", numeric: true, money: true },
+            { key: "discount", label: "Discount", numeric: true, money: true },
+            { key: "grand", label: "Grand Total", numeric: true, money: true },
+            { key: "returned", label: "Returned", numeric: true, money: true },
+            { key: "pending", label: "Pending (now)", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: invoices.map((i) => ({
+            id: i.id, date: i.date, number: i.number, supplier: partyName(i.party_id),
+            supplier_bill: i.supplier_bill_no ?? "", gross: i.gross_total,
+            discount: i.discount_total, grand: i.grand_total,
+            returned: purchaseReturnedTotal(db, i.id), pending: purchasePending(db, i.id),
+            status: i.status,
+          })),
+        },
+        {
+          key: "purchase-returns",
+          title: "Purchase returns in period",
+          emptyText: "No purchase returns in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "number", label: "Return" },
+            { key: "invoice", label: "Against Bill" },
+            { key: "party", label: "Supplier / Vendor" },
+            { key: "reason", label: "Reason" },
+            { key: "total", label: "Total", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: returns.map((r) => ({
+            id: r.id, date: r.date, number: r.number,
+            invoice: db.purchase_invoices.find((i) => i.id === r.invoice_id)?.number ?? "",
+            party: partyName(r.party_id), reason: r.reason, total: r.total, status: r.status,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Parties: customers + vendors ---------------------------------------
+  if (can(user, "parties", "view")) {
+    const salesByParty = new Map<string, number>();
+    for (const i of db.sale_invoices.filter((x) => x.status === "posted" && inP(x.date)))
+      salesByParty.set(i.party_id, round2((salesByParty.get(i.party_id) ?? 0) + i.grand_total));
+    const purchasesByParty = new Map<string, number>();
+    for (const i of db.purchase_invoices.filter((x) => x.status === "posted" && inP(x.date)))
+      purchasesByParty.set(i.party_id, round2((purchasesByParty.get(i.party_id) ?? 0) + i.grand_total));
+
+    const customers = db.parties
+      .filter((p) => p.type !== "supplier")
+      .filter((p) => !scopedSalesman || p.salesman_id === scopedSalesman || p.is_walkin)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const custRows = customers.map((p) => {
+      const receivable = partyReceivable(db, p.id, to);
+      return {
+        id: p.id, code: p.code, name: p.name, type: p.type, city: p.city ?? "",
+        phone: p.phone ?? "", salesman: salesmanName(p.salesman_id),
+        period_sales: salesByParty.get(p.id) ?? 0,
+        period_receipts: receiptsByParty.get(p.id) ?? 0,
+        receivable, credit_limit: p.credit_limit, active: p.active ? "active" : "inactive",
+      };
+    });
+    const agingCust = aging(db, "customer", to).filter(
+      (r) => !scopedSalesman || customers.some((p) => p.id === r.party_id),
+    );
+    sections.push({
+      key: "parties",
+      label: "Parties (Customers)",
+      note: "Receivable is the balance at period end (negative = customer advance). Period sales/receipts cover only the selected dates.",
+      stats: [
+        { label: "Customers / dealers", value: customers.length },
+        { label: "Receivable at period end", value: round2(custRows.reduce((s, r) => s + Math.max(0, r.receivable), 0)), money: true },
+        { label: "Customer advances", value: round2(custRows.reduce((s, r) => s + Math.max(0, -r.receivable), 0)), money: true },
+        { label: "Sales in period", value: sum(custRows, "period_sales"), money: true },
+        { label: "Receipts in period", value: sum(custRows, "period_receipts"), money: true },
+      ],
+      tables: [
+        {
+          key: "customers",
+          title: "Customers / dealers — period activity & balance",
+          emptyText: "No customers found.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Party" },
+            { key: "type", label: "Type" },
+            { key: "city", label: "City" },
+            { key: "phone", label: "Phone" },
+            { key: "salesman", label: "Salesman" },
+            { key: "period_sales", label: "Sales in Period", numeric: true, money: true },
+            { key: "period_receipts", label: "Receipts in Period", numeric: true, money: true },
+            { key: "receivable", label: "Receivable (period end)", numeric: true, money: true },
+            { key: "credit_limit", label: "Credit Limit", numeric: true, money: true },
+            { key: "active", label: "Status" },
+          ],
+          rows: custRows,
+        },
+        {
+          key: "customer-aging",
+          title: "Receivable aging at period end",
+          emptyText: "No receivable balances at period end.",
+          columns: [
+            { key: "party_name", label: "Party" },
+            { key: "bucket_0_30", label: "0–30 days", numeric: true, money: true },
+            { key: "bucket_31_60", label: "31–60 days", numeric: true, money: true },
+            { key: "bucket_61_90", label: "61–90 days", numeric: true, money: true },
+            { key: "bucket_90_plus", label: "90+ days", numeric: true, money: true },
+            { key: "total", label: "Total", numeric: true, money: true },
+          ],
+          rows: agingCust.map((r) => ({ id: r.party_id, ...r })),
+        },
+      ],
+    });
+
+    // Salesman-restricted users only see their own customers (above);
+    // supplier balances are not theirs to see.
+    if (!scopedSalesman) {
+    const vendors = db.parties
+      .filter((p) => p.type === "supplier" || p.type === "both")
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const vendorRows = vendors.map((p) => ({
+      id: p.id, code: p.code, name: p.name, type: p.type, city: p.city ?? "",
+      phone: p.phone ?? "",
+      period_purchases: purchasesByParty.get(p.id) ?? 0,
+      period_payments: supplierPaymentsByParty.get(p.id) ?? 0,
+      payable: partyPayable(db, p.id, to),
+      active: p.active ? "active" : "inactive",
+    }));
+    const agingSupp = aging(db, "supplier", to);
+    sections.push({
+      key: "vendors",
+      label: "Vendors / Suppliers",
+      note: "Payable is the balance at period end (negative = advance paid to vendor). Period purchases/payments cover only the selected dates.",
+      stats: [
+        { label: "Vendors / suppliers", value: vendors.length },
+        { label: "Payable at period end", value: round2(vendorRows.reduce((s, r) => s + Math.max(0, r.payable), 0)), money: true },
+        { label: "Advances paid", value: round2(vendorRows.reduce((s, r) => s + Math.max(0, -r.payable), 0)), money: true },
+        { label: "Purchases in period", value: sum(vendorRows, "period_purchases"), money: true },
+        { label: "Payments in period", value: sum(vendorRows, "period_payments"), money: true },
+      ],
+      tables: [
+        {
+          key: "vendors",
+          title: "Vendors / suppliers — period activity & balance",
+          emptyText: "No vendors / suppliers found.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Vendor" },
+            { key: "type", label: "Type" },
+            { key: "city", label: "City" },
+            { key: "phone", label: "Phone" },
+            { key: "period_purchases", label: "Purchases in Period", numeric: true, money: true },
+            { key: "period_payments", label: "Payments in Period", numeric: true, money: true },
+            { key: "payable", label: "Payable (period end)", numeric: true, money: true },
+            { key: "active", label: "Status" },
+          ],
+          rows: vendorRows,
+        },
+        {
+          key: "vendor-aging",
+          title: "Payable aging at period end",
+          emptyText: "No payable balances at period end.",
+          columns: [
+            { key: "party_name", label: "Vendor" },
+            { key: "bucket_0_30", label: "0–30 days", numeric: true, money: true },
+            { key: "bucket_31_60", label: "31–60 days", numeric: true, money: true },
+            { key: "bucket_61_90", label: "61–90 days", numeric: true, money: true },
+            { key: "bucket_90_plus", label: "90+ days", numeric: true, money: true },
+            { key: "total", label: "Total", numeric: true, money: true },
+          ],
+          rows: agingSupp.map((r) => ({ id: r.party_id, ...r })),
+        },
+      ],
+    });
+    }
+  }
+
+  // ---- Cheques -------------------------------------------------------------
+  if (can(user, "cheques", "view")) {
+    const entered = db.cheques
+      .filter((c) => inP(c.entry_date))
+      .sort((a, b) => (a.entry_date === b.entry_date ? (a.due_date < b.due_date ? -1 : 1) : a.entry_date < b.entry_date ? -1 : 1));
+    const live = entered.filter((c) => c.status !== "cancelled");
+    const byStatus = (status: string, direction?: string) =>
+      live.filter((c) => c.status === status && (!direction || c.direction === direction));
+    const dueInPeriodOpen = db.cheques.filter(
+      (c) => (c.status === "pending" || c.status === "deposited") && inP(c.due_date),
+    );
+    sections.push({
+      key: "cheques",
+      label: "Cheques",
+      note: "Cheques entered in the period (the Cheques page list filters by due date, so its total can differ). Cancelled cheques are listed but excluded from amounts.",
+      stats: [
+        { label: "Received (entered)", value: sum(live.filter((c) => c.direction === "received"), "amount"), money: true, hint: `${live.filter((c) => c.direction === "received").length} cheque(s)` },
+        { label: "Issued (entered)", value: sum(live.filter((c) => c.direction === "issued"), "amount"), money: true, hint: `${live.filter((c) => c.direction === "issued").length} cheque(s)` },
+        { label: "Pending / deposited", value: round2(sum(byStatus("pending"), "amount") + sum(byStatus("deposited"), "amount")), money: true, hint: `${byStatus("pending").length + byStatus("deposited").length} cheque(s)` },
+        { label: "Cleared", value: sum(byStatus("cleared"), "amount"), money: true, hint: `${byStatus("cleared").length} cheque(s)` },
+        { label: "Bounced", value: sum(byStatus("bounced"), "amount"), money: true, hint: `${byStatus("bounced").length} cheque(s)` },
+        { label: "Open & due in period", value: sum(dueInPeriodOpen, "amount"), money: true, hint: `${dueInPeriodOpen.length} cheque(s) from full register` },
+        { label: "Cancelled", value: entered.filter((c) => c.status === "cancelled").length },
+      ],
+      tables: [
+        {
+          key: "cheques-entered",
+          title: "Cheques entered in period",
+          emptyText: "No cheques entered in this period.",
+          columns: [
+            { key: "entry_date", label: "Entry Date", date: true },
+            { key: "serial", label: "Serial" },
+            { key: "direction", label: "Direction" },
+            { key: "cheque_no", label: "Cheque No." },
+            { key: "bank", label: "Bank" },
+            { key: "party", label: "Party" },
+            { key: "cheque_date", label: "Cheque Date", date: true },
+            { key: "due_date", label: "Due Date", date: true },
+            { key: "amount", label: "Amount", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: entered.map((c) => ({
+            id: c.id, entry_date: c.entry_date, serial: c.serial, direction: c.direction,
+            cheque_no: c.cheque_no, bank: c.bank, party: partyName(c.party_id),
+            cheque_date: c.cheque_date, due_date: c.due_date, amount: c.amount, status: c.status,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Receipts & payments ---------------------------------------------------
+  if (can(user, "cashbank", "view")) {
+    const moneyVouchers = db.vouchers
+      .filter(
+        (v) =>
+          v.status === "posted" &&
+          inP(v.date) &&
+          ["cash_receipt", "bank_receipt", "cash_payment", "bank_payment"].includes(v.type),
+      )
+      .sort((a, b) => (a.date === b.date ? (a.number < b.number ? -1 : 1) : a.date < b.date ? -1 : 1));
+    const voucherAmount = (v: Db["vouchers"][number]) =>
+      round2(db.gl_lines.filter((l) => l.voucher_id === v.id).reduce((s, l) => s + l.debit, 0));
+    const voucherParty = (v: Db["vouchers"][number]) => {
+      const line = db.gl_lines.find((l) => l.voucher_id === v.id && l.party_id);
+      return line?.party_id ? partyName(line.party_id) : "";
+    };
+    const rows = moneyVouchers.map((v) => ({
+      id: v.id, date: v.date, number: v.number,
+      kind: v.type.endsWith("receipt") ? "Receipt" : "Payment",
+      mode: v.type.startsWith("cash") ? "Cash" : "Bank",
+      party: voucherParty(v), source: v.source_type, narration: v.narration ?? "",
+      amount: voucherAmount(v),
+    }));
+    const receiptRows = rows.filter((r) => r.kind === "Receipt");
+    const paymentRows = rows.filter((r) => r.kind === "Payment");
+    const bySource = (source: string) => sum(rows.filter((r) => r.source === source), "amount");
+    sections.push({
+      key: "payments",
+      label: "Receipts & Payments",
+      note: "Posted cash/bank receipt and payment vouchers in the period (same basis as Cash & Bank → Receipts/Payments). Payments include expenses and salary payments — see the breakdown.",
+      stats: [
+        { label: "Total receipts", value: sum(receiptRows, "amount"), money: true, hint: `${receiptRows.length} voucher(s)` },
+        { label: "Total payments", value: sum(paymentRows, "amount"), money: true, hint: `${paymentRows.length} voucher(s)` },
+        { label: "Net (receipts − payments)", value: round2(sum(receiptRows, "amount") - sum(paymentRows, "amount")), money: true },
+        { label: "of payments: supplier payments", value: bySource("payment"), money: true },
+        { label: "of payments: expenses", value: bySource("expense"), money: true },
+        { label: "of receipts: customer receipts", value: bySource("receipt"), money: true },
+        { label: "of receipts/payments: cheques cleared", value: bySource("cheque_clear"), money: true },
+      ],
+      tables: [
+        {
+          key: "receipts-payments",
+          title: "Receipt & payment vouchers in period",
+          emptyText: "No receipt or payment vouchers in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "number", label: "Voucher" },
+            { key: "kind", label: "Kind" },
+            { key: "mode", label: "Mode" },
+            { key: "party", label: "Party" },
+            { key: "source", label: "Source" },
+            { key: "narration", label: "Narration" },
+            { key: "amount", label: "Amount", numeric: true, money: true },
+          ],
+          rows,
+        },
+      ],
+    });
+
+    // ---- Cash & Bank (+ expenses) -------------------------------------------
+    const cash = cashBook(db, { from, to });
+    const bankBooks = db.bank_accounts
+      .filter((b) => b.active)
+      .map((b) => ({ bank: b, book: bankBook(db, b.id, { from, to }) }));
+    const accountRows = [
+      {
+        id: "cash", account: "Cash in Hand", opening: cash.opening_balance,
+        money_in: round2(cash.lines.reduce((s, l) => s + l.debit, 0)),
+        money_out: round2(cash.lines.reduce((s, l) => s + l.credit, 0)),
+        closing: cash.closing_balance,
+      },
+      ...bankBooks.map(({ bank, book }) => ({
+        id: bank.id, account: `${bank.bank_name} — ${bank.account_title} (${bank.account_no})`,
+        opening: book.opening_balance,
+        money_in: round2(book.lines.reduce((s, l) => s + l.debit, 0)),
+        money_out: round2(book.lines.reduce((s, l) => s + l.credit, 0)),
+        closing: book.closing_balance,
+      })),
+    ];
+    const entryRows = [
+      ...cash.lines.map((l) => ({ ...l, account_name: "Cash in Hand" })),
+      ...bankBooks.flatMap(({ bank, book }) =>
+        book.lines.map((l) => ({ ...l, account_name: bank.bank_name })),
+      ),
+    ]
+      .sort((a, b) => (a.date === b.date ? (a.voucher_number < b.voucher_number ? -1 : 1) : a.date < b.date ? -1 : 1))
+      .map((l) => ({
+        id: l.id, date: l.date, account: l.account_name, voucher: l.voucher_number,
+        party: l.party_name ?? "", contra: l.contra_name ?? "",
+        narration: l.narration ?? "", money_in: l.debit, money_out: l.credit,
+        balance: l.running_balance,
+      }));
+    const expenses = db.expenses
+      .filter((e) => inP(e.date))
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    const expensesPosted = expenses.filter((e) => e.status === "posted");
+    sections.push({
+      key: "cash-bank",
+      label: "Cash & Bank",
+      note: "Opening/closing per account reconcile with the Cash Book and Bank Books. Cash⇄bank transfers appear as out of one account and into the other.",
+      stats: [
+        { label: "Cash closing", value: cash.closing_balance, money: true, hint: `Opening Rs ${cash.opening_balance.toLocaleString("en-PK")}` },
+        { label: "Bank closing (all)", value: round2(bankBooks.reduce((s, b) => s + b.book.closing_balance, 0)), money: true },
+        { label: "Total money in", value: sum(accountRows, "money_in"), money: true, hint: "All cash + bank accounts" },
+        { label: "Total money out", value: sum(accountRows, "money_out"), money: true, hint: "All cash + bank accounts" },
+        { label: "Expenses (posted)", value: sum(expensesPosted, "amount"), money: true, hint: `${expensesPosted.length} expense(s)` },
+        { label: "Cancelled expenses", value: expenses.filter((e) => e.status === "cancelled").length, hint: "Excluded from expense total" },
+      ],
+      tables: [
+        {
+          key: "cash-bank-accounts",
+          title: "Account summary",
+          emptyText: "No cash or bank accounts.",
+          columns: [
+            { key: "account", label: "Account" },
+            { key: "opening", label: "Opening", numeric: true, money: true },
+            { key: "money_in", label: "Money In", numeric: true, money: true },
+            { key: "money_out", label: "Money Out", numeric: true, money: true },
+            { key: "closing", label: "Closing", numeric: true, money: true },
+          ],
+          rows: accountRows,
+        },
+        {
+          key: "cash-bank-entries",
+          title: "Cash & bank entries in period",
+          emptyText: "No cash or bank entries in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "account", label: "Account" },
+            { key: "voucher", label: "Voucher" },
+            { key: "party", label: "Party" },
+            { key: "contra", label: "Against Account" },
+            { key: "narration", label: "Narration" },
+            { key: "money_in", label: "In", numeric: true, money: true },
+            { key: "money_out", label: "Out", numeric: true, money: true },
+            { key: "balance", label: "Balance", numeric: true, money: true },
+          ],
+          rows: entryRows,
+        },
+        {
+          key: "expenses",
+          title: "Expenses in period",
+          emptyText: "No expenses in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "head", label: "Expense Head" },
+            { key: "mode", label: "Mode" },
+            { key: "remarks", label: "Remarks" },
+            { key: "amount", label: "Amount", numeric: true, money: true },
+            { key: "status", label: "Status" },
+          ],
+          rows: expenses.map((e) => ({
+            id: e.id, date: e.date,
+            head: db.accounts.find((a) => a.id === e.head_account_id)?.name ?? "",
+            mode: e.mode === "bank"
+              ? `Bank — ${db.bank_accounts.find((b) => b.id === e.bank_account_id)?.bank_name ?? ""}`
+              : "Cash",
+            remarks: e.remarks ?? "", amount: e.amount, status: e.status,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Stock & inventory -----------------------------------------------------
+  if (can(user, "stock", "view") || can(user, "inventory", "view")) {
+    const summary = stockSummary(db, user, { asOf: to });
+    const seeCost = canSeeCost(user);
+    const movements = db.stock_movements.filter((m) => inP(m.date));
+    const inBy = new Map<string, number>();
+    const outBy = new Map<string, number>();
+    for (const m of movements) {
+      inBy.set(m.product_id, round2((inBy.get(m.product_id) ?? 0) + m.qty_in));
+      outBy.set(m.product_id, round2((outBy.get(m.product_id) ?? 0) + m.qty_out));
+    }
+    const rows = summary.rows.map((r) => ({
+      id: r.product.id, code: r.product.code, name: r.product.name,
+      category: r.category_name, active: r.product.active ? "active" : "inactive",
+      qty_in: inBy.get(r.product.id) ?? 0, qty_out: outBy.get(r.product.id) ?? 0,
+      qty_on_hand: r.qty_on_hand, reorder_level: r.product.reorder_level,
+      avg_cost: r.avg_cost, value: r.value, status: r.status,
+    }));
+    const priceChanges = db.price_history.filter((h) => inP(h.changed_at.slice(0, 10)));
+    sections.push({
+      key: "stock",
+      label: "Stock & Inventory",
+      note: `Quantity on hand and value are at period end (${to}). In/Out are movements inside the period only.${seeCost ? "" : " Cost/value hidden for your role."}`,
+      stats: [
+        { label: "Products", value: db.products.length, hint: `${db.products.filter((p) => p.active).length} active` },
+        { label: "Total qty on hand", value: round2(summary.total_qty) },
+        ...(seeCost ? [{ label: "Stock value", value: summary.total_value, money: true } as ReportStat] : []),
+        { label: "Qty in (period)", value: round2(movements.reduce((s, m) => s + m.qty_in, 0)) },
+        { label: "Qty out (period)", value: round2(movements.reduce((s, m) => s + m.qty_out, 0)) },
+        { label: "Low stock items", value: rows.filter((r) => r.status === "low").length },
+        { label: "Out of stock items", value: rows.filter((r) => r.status === "out").length },
+        { label: "Price changes (period)", value: priceChanges.length },
+      ],
+      tables: [
+        {
+          key: "stock-products",
+          title: "Products — period movement & stock at period end",
+          emptyText: "No products found.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Product" },
+            { key: "category", label: "Category" },
+            { key: "qty_in", label: "In (period)", numeric: true },
+            { key: "qty_out", label: "Out (period)", numeric: true },
+            { key: "qty_on_hand", label: "Qty on Hand", numeric: true },
+            { key: "reorder_level", label: "Reorder Level", numeric: true },
+            ...(seeCost
+              ? [
+                  { key: "avg_cost", label: "Avg Cost", numeric: true, money: true } as ReportColumn,
+                  { key: "value", label: "Value", numeric: true, money: true } as ReportColumn,
+                ]
+              : []),
+            { key: "status", label: "Status" },
+            { key: "active", label: "Active" },
+          ],
+          rows,
+        },
+      ],
+    });
+  }
+
+  // ---- Employees ---------------------------------------------------------------
+  if (can(user, "employees", "view")) {
+    const seeSalary = canSeeSalary(user);
+    const attendance = db.attendance.filter((a) => inP(a.date));
+    const salariesPaid = db.salaries.filter(
+      (s) => s.status === "paid" && s.paid_date !== null && inP(s.paid_date),
+    );
+    const advances = db.employee_advances.filter((a) => inP(a.date));
+    const rows = db.employees
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((e) => {
+        const att = attendance.filter((a) => a.employee_id === e.id);
+        const count = (status: string) => att.filter((a) => a.status === status).length;
+        return {
+          id: e.id, code: e.code, name: e.name, designation: e.designation ?? "",
+          department: e.department ?? "", status: e.status,
+          present: count("present"), absent: count("absent"), leave: count("leave"),
+          half_day: count("half_day"), late: count("late"),
+          salary_paid: seeSalary
+            ? round2(salariesPaid.filter((s) => s.employee_id === e.id).reduce((s, x) => s + x.net, 0))
+            : null,
+          advances_given: seeSalary
+            ? round2(advances.filter((a) => a.employee_id === e.id).reduce((s, x) => s + x.amount, 0))
+            : null,
+        };
+      });
+    const advancesOutstanding = round2(
+      db.employee_advances
+        .filter((a) => a.status === "open")
+        .reduce((s, a) => s + Math.max(0, a.amount - a.recovered), 0),
+    );
+    sections.push({
+      key: "employees",
+      label: "Employees",
+      note: seeSalary
+        ? "Attendance counts and salary/advances paid inside the period."
+        : "Attendance counts in the period. Salary figures are hidden for your role.",
+      stats: [
+        { label: "Employees", value: db.employees.length, hint: `${db.employees.filter((e) => e.status === "active").length} active` },
+        { label: "Present days", value: attendance.filter((a) => a.status === "present").length },
+        { label: "Absent days", value: attendance.filter((a) => a.status === "absent").length },
+        { label: "Leave days", value: attendance.filter((a) => a.status === "leave").length },
+        ...(seeSalary
+          ? [
+              { label: "Salary paid (period)", value: sum(salariesPaid, "net"), money: true, hint: `${salariesPaid.length} payment(s)` } as ReportStat,
+              { label: "Advances given (period)", value: sum(advances, "amount"), money: true } as ReportStat,
+              { label: "Advances outstanding", value: advancesOutstanding, money: true } as ReportStat,
+            ]
+          : []),
+      ],
+      tables: [
+        {
+          key: "employees",
+          title: "Employees — attendance & payments in period",
+          emptyText: "No employees found.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Employee" },
+            { key: "designation", label: "Designation" },
+            { key: "department", label: "Department" },
+            { key: "present", label: "Present", numeric: true },
+            { key: "absent", label: "Absent", numeric: true },
+            { key: "leave", label: "Leave", numeric: true },
+            { key: "half_day", label: "Half Day", numeric: true },
+            { key: "late", label: "Late", numeric: true },
+            ...(seeSalary
+              ? [
+                  { key: "salary_paid", label: "Salary Paid", numeric: true, money: true } as ReportColumn,
+                  { key: "advances_given", label: "Advances Given", numeric: true, money: true } as ReportColumn,
+                ]
+              : []),
+            { key: "status", label: "Status" },
+          ],
+          rows,
+        },
+      ],
+    });
+  }
+
+  // ---- Salesmen ------------------------------------------------------------------
+  if (can(user, "salesmen", "view")) {
+    const list = db.salesmen
+      .filter((s) => !scopedSalesman || s.id === scopedSalesman)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const rows = list.map((s) => {
+      const r = salesmanReport(db, s.id, { from, to });
+      return {
+        id: s.id, code: s.code, name: s.name, status: s.status,
+        invoices: r.invoice_count, gross: r.sales_gross, returns: r.returns,
+        net_sales: r.net_sales, collections: r.collections, outstanding: r.outstanding,
+        commission: r.commission,
+        sales_ach: r.sales_achievement_pct, recovery_ach: r.recovery_achievement_pct,
+      };
+    });
+    sections.push({
+      key: "salesmen",
+      label: "Salesmen",
+      note: "Net sales and collections are for the period; outstanding is the pending balance on the salesman's invoices today.",
+      stats: [
+        { label: "Salesmen", value: list.length },
+        { label: "Net sales (period)", value: sum(rows, "net_sales"), money: true },
+        { label: "Collections (period)", value: sum(rows, "collections"), money: true },
+        { label: "Outstanding (now)", value: sum(rows, "outstanding"), money: true },
+        { label: "Commission (period)", value: sum(rows, "commission"), money: true },
+      ],
+      tables: [
+        {
+          key: "salesmen",
+          title: "Salesman performance in period",
+          emptyText: "No salesmen found.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Salesman" },
+            { key: "invoices", label: "Invoices", numeric: true },
+            { key: "gross", label: "Gross Sales", numeric: true, money: true },
+            { key: "returns", label: "Returns", numeric: true, money: true },
+            { key: "net_sales", label: "Net Sales", numeric: true, money: true },
+            { key: "collections", label: "Collections", numeric: true, money: true },
+            { key: "outstanding", label: "Outstanding (now)", numeric: true, money: true },
+            { key: "commission", label: "Commission", numeric: true, money: true },
+            { key: "sales_ach", label: "Sales Target %", numeric: true },
+            { key: "recovery_ach", label: "Recovery Target %", numeric: true },
+            { key: "status", label: "Status" },
+          ],
+          rows,
+        },
+      ],
+    });
+  }
+
+  // ---- Recovery --------------------------------------------------------------------
+  if (can(user, "recovery", "view")) {
+    const pending = recoveryPending(db, {
+      salesmanId: scopedSalesman ?? undefined,
+      asOf: to,
+    });
+    const followUps = db.follow_ups
+      .filter((f) => inP(f.date))
+      .filter(
+        (f) =>
+          !scopedSalesman ||
+          db.parties.find((p) => p.id === f.party_id)?.salesman_id === scopedSalesman,
+      )
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    sections.push({
+      key: "recovery",
+      label: "Recovery",
+      note: "Pending is the open balance on sale invoices today (aging as of period end); collections and follow-ups cover the selected period.",
+      stats: [
+        { label: "Total pending", value: sum(pending, "pending"), money: true, hint: `${pending.length} invoice(s)` },
+        { label: "Overdue pending", value: round2(pending.filter((r) => r.overdue_days > 0).reduce((s, r) => s + r.pending, 0)), money: true, hint: `${pending.filter((r) => r.overdue_days > 0).length} invoice(s)` },
+        { label: "90+ days pending", value: round2(pending.filter((r) => r.bucket === "bucket_90_plus").reduce((s, r) => s + r.pending, 0)), money: true },
+        { label: "Collections (period)", value: receiptsTotal, money: true },
+        { label: "Follow-ups (period)", value: followUps.length },
+      ],
+      tables: [
+        {
+          key: "recovery-pending",
+          title: "Pending invoices (recovery list)",
+          emptyText: "No pending sale invoices. Recovery is clear.",
+          columns: [
+            { key: "date", label: "Invoice Date", date: true },
+            { key: "invoice_number", label: "Invoice" },
+            { key: "party_name", label: "Party" },
+            { key: "salesman_name", label: "Salesman" },
+            { key: "due_date", label: "Due Date", date: true },
+            { key: "grand_total", label: "Grand Total", numeric: true, money: true },
+            { key: "pending", label: "Pending", numeric: true, money: true },
+            { key: "overdue_days", label: "Overdue Days", numeric: true },
+          ],
+          rows: pending.map((r) => ({
+            id: r.invoice_id, date: r.date, invoice_number: r.invoice_number,
+            party_name: r.party_name, salesman_name: r.salesman_name ?? "",
+            due_date: r.due_date, grand_total: r.grand_total, pending: r.pending,
+            overdue_days: r.overdue_days,
+          })),
+        },
+        {
+          key: "recovery-followups",
+          title: "Follow-ups in period",
+          emptyText: "No follow-ups recorded in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "party", label: "Party" },
+            { key: "status", label: "Status" },
+            { key: "promise_date", label: "Promise Date", date: true },
+            { key: "next_followup_date", label: "Next Follow-up", date: true },
+            { key: "remarks", label: "Remarks" },
+          ],
+          rows: followUps.map((f) => ({
+            id: f.id, date: f.date, party: partyName(f.party_id), status: f.status,
+            promise_date: f.promise_date, next_followup_date: f.next_followup_date,
+            remarks: f.remarks,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Ledger -----------------------------------------------------------------------
+  if (can(user, "ledger", "view") && canSeeLedger(user)) {
+    const tb = trialBalance(db, { from, to });
+    const pl = canSeeProfit(user) ? profitLoss(db, { from, to }) : null;
+    const bs = balanceSheet(db, to);
+    const vouchersInPeriod = db.vouchers.filter((v) => v.status === "posted" && inP(v.date));
+    sections.push({
+      key: "ledger",
+      label: "Ledger",
+      note: "Trial balance for the period; balance-sheet figures are at period end. Full account/party ledgers are in the Ledger module.",
+      stats: [
+        { label: "Trial balance debit", value: tb.total_debit, money: true, hint: tb.balanced ? "Balanced" : "NOT balanced" },
+        { label: "Trial balance credit", value: tb.total_credit, money: true },
+        { label: "Vouchers posted (period)", value: vouchersInPeriod.length },
+        ...(pl
+          ? [
+              { label: "Net sales (P&L)", value: pl.net_sales, money: true } as ReportStat,
+              { label: "Gross profit", value: pl.gross_profit, money: true } as ReportStat,
+              { label: "Total expenses (P&L)", value: pl.total_expenses, money: true } as ReportStat,
+              { label: "Net profit", value: pl.net_profit, money: true } as ReportStat,
+            ]
+          : []),
+        { label: "Total assets (period end)", value: bs.assets.total, money: true },
+        { label: "Liabilities + equity", value: bs.total_liabilities_equity, money: true, hint: bs.balanced ? "Balanced" : "NOT balanced" },
+      ],
+      tables: [
+        {
+          key: "trial-balance",
+          title: "Trial balance",
+          emptyText: "No account balances in this period.",
+          columns: [
+            { key: "code", label: "Code" },
+            { key: "name", label: "Account" },
+            { key: "type", label: "Type" },
+            { key: "opening_debit", label: "Opening Dr", numeric: true, money: true },
+            { key: "opening_credit", label: "Opening Cr", numeric: true, money: true },
+            { key: "period_debit", label: "Period Dr", numeric: true, money: true },
+            { key: "period_credit", label: "Period Cr", numeric: true, money: true },
+            { key: "debit", label: "Closing Dr", numeric: true, money: true },
+            { key: "credit", label: "Closing Cr", numeric: true, money: true },
+          ],
+          rows: tb.rows.map((r) => ({
+            id: r.account_id, code: r.code, name: r.name, type: r.type,
+            opening_debit: r.opening_debit, opening_credit: r.opening_credit,
+            period_debit: r.period_debit, period_credit: r.period_credit,
+            debit: r.debit, credit: r.credit,
+          })),
+        },
+      ],
+    });
+  }
+
+  // ---- Radar ---------------------------------------------------------------------------
+  if (can(user, "radar", "view")) {
+    const alerts = db.alerts
+      .filter((a) => inP(a.date))
+      .sort((a, b) => (a.date === b.date ? (a.severity < b.severity ? -1 : 1) : a.date < b.date ? 1 : -1));
+    sections.push({
+      key: "radar",
+      label: "Radar / Alerts",
+      note: "Business alerts raised in the period.",
+      stats: [
+        { label: "Alerts (period)", value: alerts.length },
+        { label: "High severity", value: alerts.filter((a) => a.severity === "high").length },
+        { label: "Still new / unread", value: alerts.filter((a) => a.status === "new").length },
+        { label: "Resolved", value: alerts.filter((a) => a.status === "resolved").length },
+      ],
+      tables: [
+        {
+          key: "radar-alerts",
+          title: "Alerts in period",
+          emptyText: "No alerts raised in this period.",
+          columns: [
+            { key: "date", label: "Date", date: true },
+            { key: "severity", label: "Severity" },
+            { key: "type", label: "Type" },
+            { key: "message", label: "Alert" },
+            { key: "record_label", label: "Record" },
+            { key: "status", label: "Status" },
+          ],
+          rows: alerts.map((a) => ({
+            id: a.id, date: a.date, severity: a.severity, type: a.type,
+            message: a.message, record_label: a.record_label, status: a.status,
+          })),
+        },
+      ],
+    });
+  }
+
+  return { range: { from, to }, sections };
 }

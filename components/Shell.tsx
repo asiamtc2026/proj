@@ -23,6 +23,7 @@ const NAV_ICONS: Record<string, ReactNode> = {
   recovery: <><path d="M4 12a8 8 0 1 0 2.3-5.6" /><path d="M4 4v4h4" /></>,
   cheques: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M3 10h18M7 15h4" /></>,
   radar: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><path d="M12 12L19 5" /></>,
+  reports: <><path d="M5 3h14v18H5z" /><path d="M9 17v-5M12.5 17V8M16 17v-3" /></>,
   chatbot: <><path d="M4 5h16v11H9l-5 4z" /></>,
   settings: <><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" /></>,
   audit: <><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4M9.5 13h5M9.5 17h5" /></>,

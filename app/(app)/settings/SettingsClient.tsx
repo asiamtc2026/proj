@@ -21,11 +21,11 @@ type Rec = Record<string, unknown>;
 const s = (v: unknown) => String(v ?? "");
 const n = (v: unknown) => Number(v ?? 0);
 
-const MODULES = ["dashboard", "inventory", "stock", "sales", "purchase", "parties", "ledger", "cashbank", "employees", "salesmen", "recovery", "cheques", "radar", "chatbot", "settings", "audit"];
+const MODULES = ["dashboard", "inventory", "stock", "sales", "purchase", "parties", "ledger", "cashbank", "reports", "employees", "salesmen", "recovery", "cheques", "radar", "chatbot", "settings", "audit"];
 const ACTIONS = ["view", "add", "edit", "cancel", "print", "export", "approve"];
 const MODULE_LABELS: Record<string, string> = {
   dashboard: "Dashboard", inventory: "Inventory", stock: "Stock", sales: "Sales", purchase: "Purchase",
-  parties: "Parties", ledger: "Ledger", cashbank: "Cash & Bank", employees: "Employees", salesmen: "Salesmen",
+  parties: "Parties", ledger: "Ledger", cashbank: "Cash & Bank", reports: "Reports", employees: "Employees", salesmen: "Salesmen",
   recovery: "Recovery", cheques: "Cheques", radar: "Radar", chatbot: "Chatbot", settings: "Settings", audit: "Audit",
 };
 
