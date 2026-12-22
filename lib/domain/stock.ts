@@ -108,3 +108,11 @@ export function nextSeq(db: Db): number {
   for (const m of db.stock_movements) if (m.seq > max) max = m.seq;
   return max + 1;
 }
+
+/** On-hand base qty for one batch, derived from its stock movements. */
+export function batchQtyOnHand(db: Db, batchId: string): number {
+  let qty = 0;
+  for (const m of db.stock_movements)
+    if (m.batch_id === batchId) qty += m.qty_in - m.qty_out;
+  return qty;
+}

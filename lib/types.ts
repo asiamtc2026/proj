@@ -185,6 +185,26 @@ export interface ProductUnit {
   factor: number;
 }
 
+/** A named flow of a product (Product -> Flow -> Batch hierarchy). */
+export interface ProductFlow {
+  id: string;
+  product_id: string;
+  name: string;
+  active: boolean;
+  created_at: string;
+}
+
+/** A batch under one flow of one product; batch_no unique within the flow. */
+export interface ProductBatch {
+  id: string;
+  product_id: string;
+  flow_id: string;
+  batch_no: string;
+  expiry_date: string | null;
+  active: boolean;
+  created_at: string;
+}
+
 export interface PriceHistory {
   id: string;
   product_id: string;
@@ -224,6 +244,9 @@ export interface StockMovement {
   avg_cost_after: number;
   reason: string | null;
   created_by: string;
+  /** Flow/batch this movement belongs to (null for non-batch stock). */
+  flow_id?: string | null;
+  batch_id?: string | null;
 }
 
 export type PartyType = "customer" | "dealer" | "supplier" | "both";
@@ -290,6 +313,14 @@ export interface SaleLine {
   discount_amount: number;
   amount: number;
   cogs: number;
+  flow_id?: string | null;
+  batch_id?: string | null;
+  batch_no?: string | null;
+  expiry_date?: string | null;
+  /** Free quantity in the line unit; stock moves (qty + bonus_qty) x factor. */
+  bonus_qty?: number;
+  /** Trade-offer amount deducted from this line's amount. */
+  trade_offer?: number;
 }
 
 export interface SaleReturn {
@@ -334,6 +365,14 @@ export interface PurchaseInvoice {
   remarks: string | null;
   cancel_reason: string | null;
   created_by: string;
+  purchase_type?: "credit" | "cash";
+  store_name?: string | null;
+  despatch?: string | null;
+  less_unloading?: number;
+  less_freight?: number;
+  less_leakage?: number;
+  consumer_offer?: number;
+  trade_offer?: number;
 }
 
 export interface PurchaseLine {
@@ -349,6 +388,12 @@ export interface PurchaseLine {
   discount_amount: number;
   amount: number;
   landed_unit_cost: number;
+  flow_id?: string | null;
+  batch_id?: string | null;
+  batch_no?: string | null;
+  expiry_date?: string | null;
+  bonus_qty?: number;
+  trade_offer?: number;
 }
 
 export interface PurchaseReturn {
@@ -670,6 +715,8 @@ export interface Db {
   units: Unit[];
   products: Product[];
   product_units: ProductUnit[];
+  product_flows: ProductFlow[];
+  product_batches: ProductBatch[];
   price_history: PriceHistory[];
   stock_movements: StockMovement[];
   parties: Party[];
@@ -717,7 +764,16 @@ export interface SaleLineInput {
   unit_id: string;
   rate?: number;
   discount_pct?: number;
+  flow_id?: string | null;
+  batch_id?: string | null;
+  batch_no?: string | null;
+  expiry_date?: string | null;
+  bonus_qty?: number;
+  trade_offer?: number;
 }
+
+/** Purchase lines share the sale line shape (flow/batch/bonus/trade offer). */
+export type PurchaseLineInput = SaleLineInput;
 
 export interface ChequeOnInvoiceInput {
   cheque_no: string;
@@ -764,6 +820,14 @@ export interface PurchaseInput {
   remarks?: string | null;
   confirm_duplicate?: boolean;
   confirm_duplicate_cheque?: boolean;
+  purchase_type?: "credit" | "cash";
+  store_name?: string | null;
+  despatch?: string | null;
+  less_unloading?: number;
+  less_freight?: number;
+  less_leakage?: number;
+  consumer_offer?: number;
+  trade_offer?: number;
 }
 
 export interface SaleReturnInput {
@@ -908,6 +972,9 @@ export interface ProductWithStock extends Product {
   category_name: string;
   base_unit_name: string;
   units: (ProductUnit & { unit_name: string })[];
+  flows: (ProductFlow & {
+    batches: (ProductBatch & { qty_on_hand: number })[];
+  })[];
 }
 
 export interface SaleListRow extends SaleInvoice {

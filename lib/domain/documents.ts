@@ -19,6 +19,8 @@ import type {
   PhysicalCountInput,
   PriceLevel,
   Product,
+  ProductBatch,
+  ProductFlow,
   PurchaseInput,
   PurchaseInvoice,
   PurchaseReturn,
@@ -26,6 +28,7 @@ import type {
   ReceiptInput,
   Salary,
   SaleInput,
+  SaleLineInput,
   SaleInvoice,
   SaleReturn,
   SaleReturnInput,
@@ -51,7 +54,7 @@ import {
   nowISO,
   round2,
 } from "./money";
-import { priceForLevel, replayProduct, unitFactor } from "./stock";
+import { batchQtyOnHand, priceForLevel, replayProduct, unitFactor } from "./stock";
 import {
   ACCT,
   acctByCode,
@@ -334,6 +337,281 @@ export function deactivateProduct(db: Db, user: SessionUser, id: string): Produc
   product.active = false;
   audit(db, user, "deactivate", "product", id, `Product ${product.name} deactivated`);
   return product;
+}
+
+/** Old local db.json / backups predate flows+batches; normalize in place. */
+function ensureFlowTables(db: Db): void {
+  if (!Array.isArray(db.product_flows)) db.product_flows = [];
+  if (!Array.isArray(db.product_batches)) db.product_batches = [];
+}
+
+/**
+ * Hard-delete a product that has never been used. Any sale/purchase/return
+ * line or stock movement referencing it blocks the delete (deactivate
+ * instead); otherwise the product, its units, price history, flows and
+ * batches are removed and the delete is audited.
+ */
+export function deleteProduct(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "inventory", "edit");
+  ensureFlowTables(db);
+  const product = getProduct(db, id);
+  const counts: [string, number][] = [
+    ["sale line(s)", db.sale_lines.filter((l) => l.product_id === id).length],
+    ["purchase line(s)", db.purchase_lines.filter((l) => l.product_id === id).length],
+    ["sale return line(s)", db.sale_return_lines.filter((l) => l.product_id === id).length],
+    ["purchase return line(s)", db.purchase_return_lines.filter((l) => l.product_id === id).length],
+    ["stock movement(s)", db.stock_movements.filter((m) => m.product_id === id).length],
+  ];
+  const used = counts.filter(([, n]) => n > 0);
+  if (used.length)
+    fail(
+      `Product ${product.name} cannot be deleted: it is used in ${used
+        .map(([label, n]) => `${n} ${label}`)
+        .join(", ")}. Deactivate it instead.`,
+      "product_in_use",
+    );
+  const old = { ...product };
+  db.product_batches = db.product_batches.filter((b) => b.product_id !== id);
+  db.product_flows = db.product_flows.filter((f) => f.product_id !== id);
+  db.product_units = db.product_units.filter((u) => u.product_id !== id);
+  db.price_history = db.price_history.filter((h) => h.product_id !== id);
+  db.products = db.products.filter((x) => x.id !== id);
+  audit(db, user, "delete", "product", id, `Product ${product.name} (${product.code}) deleted`, old, undefined);
+  return { id };
+}
+
+export interface ProductFlowInput {
+  id?: string;
+  product_id: string;
+  name: string;
+  active?: boolean;
+}
+
+export function saveProductFlow(db: Db, user: SessionUser, input: ProductFlowInput): ProductFlow {
+  assertCan(user, "inventory", input.id ? "edit" : "add");
+  ensureFlowTables(db);
+  const product = getProduct(db, input.product_id);
+  const name = input.name?.trim();
+  if (!name) fail("Flow name is required.");
+  const duplicate = db.product_flows.some(
+    (f) => f.product_id === product.id && f.id !== input.id && f.name.toLowerCase() === name.toLowerCase(),
+  );
+  if (duplicate) fail(`Flow ${name} already exists for ${product.name}.`, "duplicate_flow");
+  if (input.id) {
+    const flow = db.product_flows.find((f) => f.id === input.id);
+    if (!flow) fail("Flow not found.");
+    if (flow.product_id !== product.id) fail("A flow cannot be moved to another product.");
+    const old = { ...flow };
+    flow.name = name;
+    if (input.active !== undefined) flow.active = input.active;
+    audit(db, user, "update", "product_flow", flow.id, `Flow ${flow.name} updated for ${product.name}`, old, flow);
+    return flow;
+  }
+  const flow: ProductFlow = {
+    id: newId(),
+    product_id: product.id,
+    name,
+    active: input.active ?? true,
+    created_at: nowISO(),
+  };
+  db.product_flows.push(flow);
+  audit(db, user, "create", "product_flow", flow.id, `Flow ${flow.name} created for ${product.name}`, undefined, flow);
+  return flow;
+}
+
+export function deleteProductFlow(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "inventory", "edit");
+  ensureFlowTables(db);
+  const flow = db.product_flows.find((f) => f.id === id);
+  if (!flow) fail("Flow not found.");
+  const lineRefs =
+    db.sale_lines.filter((l) => l.flow_id === id).length +
+    db.purchase_lines.filter((l) => l.flow_id === id).length;
+  const movementRefs = db.stock_movements.filter((m) => m.flow_id === id).length;
+  if (lineRefs > 0 || movementRefs > 0)
+    fail(
+      `Flow ${flow.name} cannot be deleted: it is used in ${lineRefs} invoice line(s) and ${movementRefs} stock movement(s). Deactivate it instead.`,
+      "flow_in_use",
+    );
+  // Unreferenced batches under the flow go with it.
+  const batches = db.product_batches.filter((b) => b.flow_id === id);
+  for (const b of batches) {
+    const batchRefs =
+      db.sale_lines.filter((l) => l.batch_id === b.id).length +
+      db.purchase_lines.filter((l) => l.batch_id === b.id).length +
+      db.stock_movements.filter((m) => m.batch_id === b.id).length;
+    if (batchRefs > 0)
+      fail(`Flow ${flow.name} cannot be deleted: batch ${b.batch_no} is in use. Deactivate it instead.`, "flow_in_use");
+  }
+  const old = { ...flow };
+  db.product_batches = db.product_batches.filter((b) => b.flow_id !== id);
+  db.product_flows = db.product_flows.filter((f) => f.id !== id);
+  audit(db, user, "delete", "product_flow", id, `Flow ${flow.name} deleted (${batches.length} batch(es) removed)`, old, undefined);
+  return { id };
+}
+
+export interface ProductBatchInput {
+  id?: string;
+  product_id: string;
+  flow_id: string;
+  batch_no: string;
+  expiry_date?: string | null;
+  active?: boolean;
+}
+
+export function saveProductBatch(db: Db, user: SessionUser, input: ProductBatchInput): ProductBatch {
+  assertCan(user, "inventory", input.id ? "edit" : "add");
+  ensureFlowTables(db);
+  const product = getProduct(db, input.product_id);
+  const flow = db.product_flows.find((f) => f.id === input.flow_id);
+  if (!flow) fail("Flow not found.");
+  if (flow.product_id !== product.id) fail(`Flow ${flow.name} does not belong to ${product.name}.`);
+  const batchNo = input.batch_no?.trim();
+  if (!batchNo) fail("Batch number is required.");
+  if (input.expiry_date) assertDate(input.expiry_date, "Expiry date");
+  const duplicate = db.product_batches.some(
+    (b) => b.flow_id === flow.id && b.id !== input.id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
+  );
+  if (duplicate) fail(`Batch ${batchNo} already exists in flow ${flow.name}.`, "duplicate_batch");
+  if (input.id) {
+    const batch = db.product_batches.find((b) => b.id === input.id);
+    if (!batch) fail("Batch not found.");
+    if (batch.product_id !== product.id || batch.flow_id !== flow.id)
+      fail("A batch cannot be moved to another product or flow.");
+    const old = { ...batch };
+    batch.batch_no = batchNo;
+    if (input.expiry_date !== undefined) batch.expiry_date = input.expiry_date;
+    if (input.active !== undefined) batch.active = input.active;
+    audit(db, user, "update", "product_batch", batch.id, `Batch ${batch.batch_no} updated in flow ${flow.name}`, old, batch);
+    return batch;
+  }
+  const batch: ProductBatch = {
+    id: newId(),
+    product_id: product.id,
+    flow_id: flow.id,
+    batch_no: batchNo,
+    expiry_date: input.expiry_date ?? null,
+    active: input.active ?? true,
+    created_at: nowISO(),
+  };
+  db.product_batches.push(batch);
+  audit(db, user, "create", "product_batch", batch.id, `Batch ${batch.batch_no} created in flow ${flow.name} for ${product.name}`, undefined, batch);
+  return batch;
+}
+
+export function deleteProductBatch(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "inventory", "edit");
+  ensureFlowTables(db);
+  const batch = db.product_batches.find((b) => b.id === id);
+  if (!batch) fail("Batch not found.");
+  const lineRefs =
+    db.sale_lines.filter((l) => l.batch_id === id).length +
+    db.purchase_lines.filter((l) => l.batch_id === id).length;
+  const movementRefs = db.stock_movements.filter((m) => m.batch_id === id).length;
+  if (lineRefs > 0 || movementRefs > 0)
+    fail(
+      `Batch ${batch.batch_no} cannot be deleted: it is used in ${lineRefs} invoice line(s) and ${movementRefs} stock movement(s). Deactivate it instead.`,
+      "batch_in_use",
+    );
+  const old = { ...batch };
+  db.product_batches = db.product_batches.filter((b) => b.id !== id);
+  audit(db, user, "delete", "product_batch", id, `Batch ${batch.batch_no} deleted`, old, undefined);
+  return { id };
+}
+
+interface ResolvedFlowBatch {
+  flow_id: string | null;
+  batch_id: string | null;
+  batch_no: string | null;
+  expiry_date: string | null;
+}
+
+/**
+ * Validate a line's flow/batch selection against the product. On purchase,
+ * a batch_no typed without a batch_id finds or creates the batch under the
+ * selected flow (flow is required then); on sale the batch must exist.
+ */
+function resolveFlowBatch(
+  db: Db,
+  product: Product,
+  line: SaleLineInput,
+  mode: "sale" | "purchase",
+): ResolvedFlowBatch {
+  ensureFlowTables(db);
+  let flowId = line.flow_id?.trim() || null;
+  let batchId = line.batch_id?.trim() || null;
+  const batchNo = line.batch_no?.trim() || null;
+  if (line.expiry_date) assertDate(line.expiry_date, "Expiry date");
+  let batch: ProductBatch | undefined;
+  if (batchId) {
+    batch = db.product_batches.find((b) => b.id === batchId);
+    if (!batch) fail(`Batch not found for ${product.name}.`);
+    if (batch.product_id !== product.id) fail(`Batch ${batch.batch_no} does not belong to ${product.name}.`);
+    if (flowId && batch.flow_id !== flowId) fail(`Batch ${batch.batch_no} does not belong to the selected flow.`);
+    flowId = batch.flow_id;
+  }
+  let flow: ProductFlow | undefined;
+  if (flowId) {
+    flow = db.product_flows.find((f) => f.id === flowId);
+    if (!flow) fail(`Flow not found for ${product.name}.`);
+    if (flow.product_id !== product.id) fail(`Flow ${flow.name} does not belong to ${product.name}.`);
+    if (!flow.active) fail(`Flow ${flow.name} is inactive.`);
+  }
+  if (!batch && batchNo) {
+    if (!flow) fail(`Select a flow before entering batch ${batchNo} for ${product.name}.`);
+    batch = db.product_batches.find(
+      (b) => b.flow_id === flow!.id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
+    );
+    if (!batch) {
+      if (mode === "sale")
+        fail(`Batch ${batchNo} does not exist in flow ${flow.name} for ${product.name}. Select an existing batch.`);
+      batch = {
+        id: newId(),
+        product_id: product.id,
+        flow_id: flow.id,
+        batch_no: batchNo,
+        expiry_date: line.expiry_date ?? null,
+        active: true,
+        created_at: nowISO(),
+      };
+      db.product_batches.push(batch);
+    }
+    batchId = batch.id;
+  }
+  if (batch) {
+    if (!batch.active) fail(`Batch ${batch.batch_no} is inactive.`);
+    if (mode === "purchase" && line.expiry_date && !batch.expiry_date)
+      batch.expiry_date = line.expiry_date;
+    return {
+      flow_id: batch.flow_id,
+      batch_id: batch.id,
+      batch_no: batch.batch_no,
+      expiry_date: line.expiry_date ?? batch.expiry_date,
+    };
+  }
+  return { flow_id: flowId, batch_id: null, batch_no: null, expiry_date: line.expiry_date ?? null };
+}
+
+/** Bonus/trade-offer line maths shared by sale and purchase preparation. */
+function bonusAndTrade(
+  product: Product,
+  line: SaleLineInput,
+  factor: number,
+  gross: number,
+  discountAmount: number,
+): { bonus_qty: number; trade_offer: number; qty_base: number; amount: number } {
+  const bonusQty = line.bonus_qty ?? 0;
+  if (!Number.isFinite(bonusQty) || bonusQty < 0)
+    fail(`Bonus quantity for ${product.name} cannot be negative.`);
+  const qtyBase = (line.qty + bonusQty) * factor;
+  if (!Number.isInteger(qtyBase))
+    fail(`Quantity plus bonus for ${product.name} must convert to whole base units.`);
+  const tradeOffer = round2(line.trade_offer ?? 0);
+  assertNonNegative(tradeOffer, "Trade offer");
+  const amount = round2(gross - discountAmount - tradeOffer);
+  if (amount < 0)
+    fail(`Discount plus trade offer exceeds the line amount for ${product.name}.`);
+  return { bonus_qty: bonusQty, trade_offer: tradeOffer, qty_base: qtyBase, amount };
 }
 
 export function importProducts(
@@ -984,18 +1262,21 @@ interface PreparedLine {
   discount_amount: number;
   amount: number;
   gross: number;
+  flow_id: string | null;
+  batch_id: string | null;
+  batch_no: string | null;
+  expiry_date: string | null;
+  bonus_qty: number;
+  trade_offer: number;
 }
 
 function prepareSaleLines(db: Db, user: SessionUser, party: Party, input: SaleInput): PreparedLine[] {
   if (!input.lines?.length) fail("Add at least one sale line.");
-  return input.lines.map((l) => {
+  const prepared = input.lines.map((l) => {
     const product = getProduct(db, l.product_id);
     if (!product.active) fail(`Product ${product.name} is inactive and cannot be sold.`);
     if (!(l.qty > 0)) fail(`Quantity for ${product.name} must be more than zero.`);
     const factor = unitFactor(db, product, l.unit_id);
-    const qtyBase = l.qty * factor;
-    if (!Number.isInteger(qtyBase))
-      fail(`Quantity for ${product.name} must convert to whole base units.`);
     const levelPrice = round2(priceForLevel(product, party.price_level) * factor);
     let rate = levelPrice;
     if (l.rate !== undefined) {
@@ -1010,19 +1291,44 @@ function prepareSaleLines(db: Db, user: SessionUser, party: Party, input: SaleIn
     if (discountPct < 0 || discountPct > 100) fail("Line discount must be between 0 and 100%.");
     const gross = round2(l.qty * rate);
     const discountAmount = round2((gross * discountPct) / 100);
+    const bt = bonusAndTrade(product, l, factor, gross, discountAmount);
+    const fb = resolveFlowBatch(db, product, l, "sale");
     return {
       product,
       qty: l.qty,
       unit_id: l.unit_id,
       factor,
-      qty_base: qtyBase,
+      qty_base: bt.qty_base,
       rate,
       discount_pct: discountPct,
       discount_amount: discountAmount,
-      amount: round2(gross - discountAmount),
+      amount: bt.amount,
       gross,
+      ...fb,
+      bonus_qty: bt.bonus_qty,
+      trade_offer: bt.trade_offer,
     };
   });
+  // Batch-level stock guard: a selected batch cannot go below zero even
+  // when the product as a whole has stock in other batches.
+  if (!db.settings.allow_negative_stock) {
+    const needByBatch = new Map<string, { batch_no: string | null; product: Product; need: number }>();
+    for (const l of prepared) {
+      if (!l.batch_id) continue;
+      const entry = needByBatch.get(l.batch_id) ?? { batch_no: l.batch_no, product: l.product, need: 0 };
+      entry.need += l.qty_base;
+      needByBatch.set(l.batch_id, entry);
+    }
+    for (const [batchId, entry] of needByBatch) {
+      const available = batchQtyOnHand(db, batchId);
+      if (entry.need > available)
+        fail(
+          `Insufficient stock in batch ${entry.batch_no ?? ""} of ${entry.product.name}: only ${available} available.`,
+          "negative_stock",
+        );
+    }
+  }
+  return prepared;
 }
 
 function invoiceDiscountAmount(
@@ -1057,7 +1363,7 @@ export function createSale(
 
   const prepared = prepareSaleLines(db, user, party, input);
   const grossTotal = round2(prepared.reduce((s, l) => s + l.gross, 0));
-  const lineDiscounts = round2(prepared.reduce((s, l) => s + l.discount_amount, 0));
+  const lineDiscounts = round2(prepared.reduce((s, l) => s + l.discount_amount + l.trade_offer, 0));
   const netLines = round2(grossTotal - lineDiscounts);
   const invDiscount = invoiceDiscountAmount(netLines, input.invoice_discount_pct, input.invoice_discount_amount);
   if (invDiscount > netLines) fail("Invoice discount exceeds the line total.");
@@ -1137,6 +1443,12 @@ export function createSale(
       discount_amount: l.discount_amount,
       amount: l.amount,
       cogs: 0,
+      flow_id: l.flow_id,
+      batch_id: l.batch_id,
+      batch_no: l.batch_no,
+      expiry_date: l.expiry_date,
+      bonus_qty: l.bonus_qty,
+      trade_offer: l.trade_offer,
     };
     db.sale_lines.push(line);
     return addMovement(db, user, {
@@ -1149,6 +1461,8 @@ export function createSale(
       qty_out: l.qty_base,
       unit_cost: 0,
       reason: null,
+      flow_id: l.flow_id,
+      batch_id: l.batch_id,
     });
   });
   // Replay each affected product; guard negative stock before posting GL.
@@ -1269,6 +1583,8 @@ export function cancelSale(db: Db, user: SessionUser, id: string, reason: string
       qty_out: 0,
       unit_cost: m.qty_out > 0 ? m.cogs / m.qty_out : 0,
       reason: `Cancel ${invoice.number}`,
+      flow_id: m.flow_id ?? null,
+      batch_id: m.batch_id ?? null,
     });
   }
   invoice.status = "cancelled";
@@ -1292,7 +1608,9 @@ export function createSaleReturn(
   if (!input.lines?.length) fail("Add at least one return line.");
   const invoiceLines = db.sale_lines.filter((l) => l.invoice_id === invoice.id);
   const netLinesTotal = round2(invoiceLines.reduce((s, l) => s + l.amount, 0));
-  const lineDiscounts = round2(invoiceLines.reduce((s, l) => s + l.discount_amount, 0));
+  const lineDiscounts = round2(
+    invoiceLines.reduce((s, l) => s + l.discount_amount + (l.trade_offer ?? 0), 0),
+  );
   const invoiceDiscount = round2(invoice.discount_total - lineDiscounts);
 
   interface Prep { line: (typeof invoiceLines)[number]; qty_base: number; action: "restock" | "damage"; unit_value: number; amount: number; unit_cogs: number; cogs: number }
@@ -1363,6 +1681,8 @@ export function createSaleReturn(
         qty_out: 0,
         unit_cost: p.unit_cogs,
         reason: input.reason.trim(),
+        flow_id: p.line.flow_id ?? null,
+        batch_id: p.line.batch_id ?? null,
       });
       glLines.push(dr(acctByCode(db, ACCT.INVENTORY).id, p.cogs));
       glLines.push(cr(acctByCode(db, ACCT.COGS).id, p.cogs));
@@ -1409,6 +1729,8 @@ export function cancelSaleReturn(db: Db, user: SessionUser, id: string, reason: 
       qty_out: m.qty_in,
       unit_cost: m.unit_cost,
       reason: `Cancel ${ret.number}`,
+      flow_id: m.flow_id ?? null,
+      batch_id: m.batch_id ?? null,
     });
   }
   ret.status = "cancelled";
@@ -1457,18 +1779,18 @@ export function createPurchase(
     if (!product.active) fail(`Product ${product.name} is inactive.`);
     if (!(l.qty > 0)) fail(`Quantity for ${product.name} must be more than zero.`);
     const factor = unitFactor(db, product, l.unit_id);
-    const qtyBase = l.qty * factor;
-    if (!Number.isInteger(qtyBase)) fail(`Quantity for ${product.name} must convert to whole base units.`);
     const rate = round2(l.rate ?? round2(product.cost_price * factor));
     assertNonNegative(rate, "Rate");
     const discountPct = l.discount_pct ?? 0;
     if (discountPct < 0 || discountPct > 100) fail("Line discount must be between 0 and 100%.");
     const gross = round2(l.qty * rate);
     const discountAmount = round2((gross * discountPct) / 100);
-    return { product, qty: l.qty, unit_id: l.unit_id, factor, qty_base: qtyBase, rate, discount_pct: discountPct, discount_amount: discountAmount, amount: round2(gross - discountAmount), gross };
+    const bt = bonusAndTrade(product, l, factor, gross, discountAmount);
+    const fb = resolveFlowBatch(db, product, l, "purchase");
+    return { product, qty: l.qty, unit_id: l.unit_id, factor, qty_base: bt.qty_base, rate, discount_pct: discountPct, discount_amount: discountAmount, amount: bt.amount, gross, ...fb, bonus_qty: bt.bonus_qty, trade_offer: bt.trade_offer };
   });
   const grossTotal = round2(prepared.reduce((s, l) => s + l.gross, 0));
-  const lineDiscounts = round2(prepared.reduce((s, l) => s + l.discount_amount, 0));
+  const lineDiscounts = round2(prepared.reduce((s, l) => s + l.discount_amount + l.trade_offer, 0));
   const netLines = round2(grossTotal - lineDiscounts);
   const invDiscount = invoiceDiscountAmount(netLines, input.invoice_discount_pct, input.invoice_discount_amount);
   if (invDiscount > netLines) fail("Invoice discount exceeds the line total.");
@@ -1491,18 +1813,43 @@ export function createPurchase(
   landedTotal = round2(landedTotal);
   nonLandedTotal = round2(nonLandedTotal);
   const chargesTotal = round2(landedTotal + nonLandedTotal);
+  // Footer deductions (old-software Less Unloading/Freight/Leakage +
+  // Consumer/Trade Offer): reduce the payable, credited to Discounts
+  // Received so the voucher stays balanced; inventory keeps its landed
+  // value. Their breakdown is stored on the invoice header.
+  const footer = {
+    less_unloading: round2(input.less_unloading ?? 0),
+    less_freight: round2(input.less_freight ?? 0),
+    less_leakage: round2(input.less_leakage ?? 0),
+    consumer_offer: round2(input.consumer_offer ?? 0),
+    trade_offer: round2(input.trade_offer ?? 0),
+  };
+  for (const [label, value] of Object.entries(footer))
+    assertNonNegative(value, label.replace(/_/g, " "));
+  const footerTotal = round2(Object.values(footer).reduce((sum, v) => sum + v, 0));
+  if (footerTotal > round2(netAfterDiscount + chargesTotal))
+    fail("Footer deductions (less unloading/freight/leakage, offers) exceed the invoice amount.");
+  const purchaseType = input.purchase_type ?? "credit";
+  if (purchaseType !== "credit" && purchaseType !== "cash")
+    fail("Purchase type must be credit or cash.");
   const gst = db.settings.gst_enabled
-    ? round2(input.gst_amount ?? ((netAfterDiscount + chargesTotal) * db.settings.gst_rate) / 100)
+    ? round2(input.gst_amount ?? ((netAfterDiscount + chargesTotal - footerTotal) * db.settings.gst_rate) / 100)
     : 0;
-  const grandTotal = round2(netAfterDiscount + chargesTotal + gst);
+  const grandTotal = round2(netAfterDiscount + chargesTotal - footerTotal + gst);
   if (grandTotal <= 0) fail("Invoice total must be more than zero.");
 
   const paidCash = round2(input.paid_cash ?? 0);
   const paidBank = round2(input.paid_bank ?? 0);
   const chequeAmount = input.cheque ? round2(input.cheque.amount) : 0;
+  assertNonNegative(paidCash, "Paid cash");
+  assertNonNegative(paidBank, "Paid bank");
+  if (input.cheque) assertPositive(chequeAmount, "Cheque amount");
   if (paidCash > 0) assertFunds(db, "cash", null, paidCash, input.date);
   if (paidBank > 0) assertFunds(db, "bank", input.bank_account_id, paidBank, input.date);
-  if (round2(paidCash + paidBank + chequeAmount) > grandTotal) fail("Paid amount exceeds the invoice total.");
+  const paidTotal = round2(paidCash + paidBank + chequeAmount);
+  if (paidTotal > grandTotal) fail("Paid amount exceeds the invoice total.");
+  if (purchaseType === "cash" && paidTotal < grandTotal)
+    fail("Cash purchase must be paid in full: paid amount is less than the invoice total.", "cash_purchase_unpaid");
 
   // Landed unit costs (pro-rata by line net value, invoice discount shared too).
   const warnings: string[] = [];
@@ -1548,6 +1895,10 @@ export function createPurchase(
     remarks: input.remarks?.trim() || null,
     cancel_reason: null,
     created_by: user.id,
+    purchase_type: purchaseType,
+    store_name: input.store_name?.trim() || null,
+    despatch: input.despatch?.trim() || null,
+    ...footer,
   };
   db.purchase_invoices.push(invoice);
   for (const l of landedLines) {
@@ -1564,6 +1915,12 @@ export function createPurchase(
       discount_amount: l.discount_amount,
       amount: l.amount,
       landed_unit_cost: round2(l.landed_unit_cost * 10000) / 10000,
+      flow_id: l.flow_id,
+      batch_id: l.batch_id,
+      batch_no: l.batch_no,
+      expiry_date: l.expiry_date,
+      bonus_qty: l.bonus_qty,
+      trade_offer: l.trade_offer,
     });
     addMovement(db, user, {
       product_id: l.product.id,
@@ -1575,6 +1932,8 @@ export function createPurchase(
       qty_out: 0,
       unit_cost: l.landed_unit_cost,
       reason: null,
+      flow_id: l.flow_id,
+      batch_id: l.batch_id,
     });
     recordPriceChange(db, user, l.product.id, "cost", l.product.cost_price, round2(l.landed_unit_cost), "purchase");
     l.product.cost_price = round2(l.landed_unit_cost);
@@ -1582,6 +1941,7 @@ export function createPurchase(
   const glLines = [dr(acctByCode(db, ACCT.INVENTORY).id, inventoryValue)];
   if (nonLandedTotal > 0) glLines.push(dr(acctByCode(db, ACCT.FREIGHT_INWARD).id, nonLandedTotal));
   if (gst > 0) glLines.push(dr(acctByCode(db, ACCT.GST_INPUT).id, gst));
+  if (footerTotal > 0) glLines.push(cr(acctByCode(db, ACCT.DISCOUNTS_RECEIVED).id, footerTotal));
   glLines.push(cr(acctByCode(db, ACCT.AP).id, grandTotal, party.id));
   postVoucher(db, user, {
     type: "purchase",
@@ -1670,6 +2030,8 @@ export function cancelPurchase(db: Db, user: SessionUser, id: string, reason: st
       qty_out: m.qty_in,
       unit_cost: m.unit_cost,
       reason: `Cancel ${invoice.number}`,
+      flow_id: m.flow_id ?? null,
+      batch_id: m.batch_id ?? null,
     });
   }
   invoice.status = "cancelled";
@@ -1755,6 +2117,8 @@ export function createPurchaseReturn(
       qty_out: p.qty_base,
       unit_cost: 0,
       reason: input.reason.trim(),
+      flow_id: p.line.flow_id ?? null,
+      batch_id: p.line.batch_id ?? null,
     });
     return { p, lineRow, m };
   });
@@ -1814,6 +2178,8 @@ export function cancelPurchaseReturn(db: Db, user: SessionUser, id: string, reas
       qty_out: 0,
       unit_cost: m.qty_out > 0 ? m.cogs / m.qty_out : 0,
       reason: `Cancel ${ret.number}`,
+      flow_id: m.flow_id ?? null,
+      batch_id: m.batch_id ?? null,
     });
   }
   ret.status = "cancelled";
@@ -2728,6 +3094,7 @@ export function backupRestore(db: Db, user: SessionUser, json: string): void {
   const sessions = db.sessions;
   const demoUsers = db.demo_users;
   Object.assign(db, parsed.db);
+  ensureFlowTables(db);
   db.sessions = sessions;
   if (!db.demo_users?.length) db.demo_users = demoUsers;
   audit(db, user, "update", "backup", "restore", "Backup restored");

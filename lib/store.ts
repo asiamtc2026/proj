@@ -36,6 +36,8 @@ import type {
   PartyListRow,
   PhysicalCountInput,
   Product,
+  ProductBatch,
+  ProductFlow,
   ProductWithStock,
   PurchaseInput,
   PurchaseInvoice,
@@ -62,7 +64,7 @@ import type {
 } from "./types";
 import { buildSeedDb } from "./seed";
 import { DomainError, newId, round2 } from "./domain/money";
-import { stockState } from "./domain/stock";
+import { batchQtyOnHand, stockState } from "./domain/stock";
 import {
   partyPayable,
   partyReceivable,
@@ -214,6 +216,11 @@ export interface Store {
   backupRestore(user: SessionUser, json: string): Promise<void>;
   saveProduct(user: SessionUser, input: doc.ProductInput): Promise<Product>;
   deactivateProduct(user: SessionUser, id: string): Promise<Product>;
+  deleteProduct(user: SessionUser, id: string): Promise<{ id: string }>;
+  saveProductFlow(user: SessionUser, input: { id?: string; product_id: string; name: string; active?: boolean }): Promise<ProductFlow>;
+  deleteProductFlow(user: SessionUser, id: string): Promise<{ id: string }>;
+  saveProductBatch(user: SessionUser, input: { id?: string; product_id: string; flow_id: string; batch_no: string; expiry_date?: string | null; active?: boolean }): Promise<ProductBatch>;
+  deleteProductBatch(user: SessionUser, id: string): Promise<{ id: string }>;
   saveCategory(user: SessionUser, input: { id?: string; name: string; parent_id?: string | null; active?: boolean }): Promise<Category>;
   saveUnit(user: SessionUser, input: { id?: string; name: string; active?: boolean }): Promise<Unit>;
   importProducts(user: SessionUser, rows: doc.ProductInput[]): Promise<{ created: number; updated: number; errors: string[] }>;
@@ -284,6 +291,18 @@ function productWithStock(db: Db, user: SessionUser, product: Product): ProductW
     units: db.product_units
       .filter((u) => u.product_id === product.id)
       .map((u) => ({ ...u, unit_name: db.units.find((x) => x.id === u.unit_id)?.name ?? "" })),
+    flows: (db.product_flows ?? [])
+      .filter((f) => f.product_id === product.id)
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((f) => ({
+        ...f,
+        batches: (db.product_batches ?? [])
+          .filter((b) => b.flow_id === f.id && b.product_id === product.id)
+          .slice()
+          .sort((a, b) => a.batch_no.localeCompare(b.batch_no))
+          .map((b) => ({ ...b, qty_on_hand: batchQtyOnHand(db, b.id) })),
+      })),
   };
 }
 
@@ -750,6 +769,11 @@ abstract class BaseStore implements Store {
   }
   saveProduct(user: SessionUser, input: doc.ProductInput) { return this.mutate((db) => doc.saveProduct(db, user, input)); }
   deactivateProduct(user: SessionUser, id: string) { return this.mutate((db) => doc.deactivateProduct(db, user, id)); }
+  deleteProduct(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteProduct(db, user, id)); }
+  saveProductFlow(user: SessionUser, input: { id?: string; product_id: string; name: string; active?: boolean }) { return this.mutate((db) => doc.saveProductFlow(db, user, input)); }
+  deleteProductFlow(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteProductFlow(db, user, id)); }
+  saveProductBatch(user: SessionUser, input: { id?: string; product_id: string; flow_id: string; batch_no: string; expiry_date?: string | null; active?: boolean }) { return this.mutate((db) => doc.saveProductBatch(db, user, input)); }
+  deleteProductBatch(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteProductBatch(db, user, id)); }
   saveCategory(user: SessionUser, input: { id?: string; name: string; parent_id?: string | null; active?: boolean }) { return this.mutate((db) => doc.saveCategory(db, user, input)); }
   saveUnit(user: SessionUser, input: { id?: string; name: string; active?: boolean }) { return this.mutate((db) => doc.saveUnit(db, user, input)); }
   importProducts(user: SessionUser, rows: doc.ProductInput[]) { return this.mutate((db) => doc.importProducts(db, user, rows)); }
@@ -820,6 +844,9 @@ export async function readLocalDb(): Promise<Db> {
     const raw = await fs.readFile(LOCAL_DB_PATH, "utf-8");
     const parsed = JSON.parse(raw) as Db;
     if (!parsed.settings || !Array.isArray(parsed.products)) throw new Error("bad db");
+    // Older local db.json files predate product flows/batches.
+    if (!Array.isArray(parsed.product_flows)) parsed.product_flows = [];
+    if (!Array.isArray(parsed.product_batches)) parsed.product_batches = [];
     return parsed;
   } catch {
     const seeded = buildSeedDb();
@@ -889,6 +916,8 @@ const NUMERIC_KEYS = new Set([
   "absent_days", "late_days", "deductions", "advance_recovery", "net",
   "installment", "recovered", "sales_target", "recovery_target", "commission_pct",
   "next_number", "year", "month", "system_cash", "counted_cash", "difference",
+  "bonus_qty", "trade_offer", "less_unloading", "less_freight", "less_leakage",
+  "consumer_offer",
 ]);
 
 function numifyRow(row: Record<string, unknown>): Record<string, unknown> {
@@ -915,6 +944,20 @@ async function fetchTable(sb: SupabaseClient, table: string, orderBy?: string): 
   throw lastError ?? new Error(`${table}: fetch failed`);
 }
 
+/** Like fetchTable, but a not-yet-created table reads as empty so the app
+ * keeps working before the flow/batch SQL file has been run. */
+async function fetchTableOptional(sb: SupabaseClient, table: string): Promise<Record<string, unknown>[]> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data, error } = await sb.from(table).select("*");
+    if (!error) return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
+    const msg = `${error.code ?? ""} ${error.message ?? ""}`;
+    if (/does not exist|schema cache|PGRST205|42P01/i.test(msg)) return [];
+    if (attempt === 1) throw new Error(`${table}: ${error.message}`);
+    await new Promise((res) => setTimeout(res, 100 + Math.random() * 250));
+  }
+  return [];
+}
+
 // Memoized per request for reads: layout, page and actions in one request
 // share a single snapshot instead of each re-fetching all 38 tables (which
 // also keeps concurrent load on the database pooler low).
@@ -927,7 +970,7 @@ async function loadSupabaseDbFresh(): Promise<Db> {
     purchaseReturns, purchaseReturnLines, accounts, vouchers, glLines,
     allocations, bankAccounts, expenses, dayClosings, cheques, chequeEvents,
     employees, attendance, salaries, advances, salesmen, followUps, alerts,
-    auditLog, chatMessages, periodLocks, docCounters,
+    auditLog, chatMessages, periodLocks, docCounters, productFlows, productBatches,
   ] = await Promise.all([
     fetchTable(sb, "settings"), fetchTable(sb, "roles"), fetchTable(sb, "profiles"),
     fetchTable(sb, "categories"), fetchTable(sb, "units"), fetchTable(sb, "products"),
@@ -945,6 +988,7 @@ async function loadSupabaseDbFresh(): Promise<Db> {
     fetchTable(sb, "employee_advances"), fetchTable(sb, "salesmen"),
     fetchTable(sb, "follow_ups"), fetchTable(sb, "alerts"), fetchTable(sb, "audit_log"),
     fetchTable(sb, "chat_messages"), fetchTable(sb, "period_locks"), fetchTable(sb, "doc_counters"),
+    fetchTableOptional(sb, "product_flows"), fetchTableOptional(sb, "product_batches"),
   ]);
   const settingsRow = settingsRows[0] ?? {};
   const settings: Settings = {
@@ -973,6 +1017,8 @@ async function loadSupabaseDbFresh(): Promise<Db> {
     units: units as unknown as Db["units"],
     products: products as unknown as Db["products"],
     product_units: productUnits as unknown as Db["product_units"],
+    product_flows: productFlows as unknown as Db["product_flows"],
+    product_batches: productBatches as unknown as Db["product_batches"],
     price_history: priceHistory as unknown as Db["price_history"],
     stock_movements: stockMovements as unknown as Db["stock_movements"],
     parties: parties as unknown as Db["parties"],
@@ -1052,6 +1098,13 @@ async function callRpc(name: string, payload: Record<string, unknown>): Promise<
   const { data, error } = await sb.rpc(name, { p_payload: payload });
   if (error) {
     const code = (error as { details?: string }).details || undefined;
+    const raw = `${error.code ?? ""} ${error.message ?? ""}`;
+    if (/could not find the function|PGRST202|function .* does not exist/i.test(raw)) {
+      throw new DomainError(
+        `Database update pending: run the SQL file younis-flow-batch-2026-12-22.sql (in your_files) in the Supabase SQL Editor, then try again. (Missing RPC: ${name})`,
+        "missing_rpc",
+      );
+    }
     throw new DomainError(error.message, code);
   }
   invalidateSnapshotCache();
@@ -1138,6 +1191,32 @@ class SupabaseStore extends BaseStore {
       if (!p) throw new DomainError("Product not found.");
       return p;
     });
+  }
+  override async deleteProduct(user: SessionUser, id: string): Promise<{ id: string }> {
+    await callRpc("delete_product", { id, actor_id: user.id });
+    return { id };
+  }
+  override saveProductFlow(user: SessionUser, input: { id?: string; product_id: string; name: string; active?: boolean }) {
+    return this.rpcEntity("save_product_flow", user, { ...input }, (db, result) => {
+      const f = db.product_flows.find((x) => x.id === (result.id ?? input.id));
+      if (!f) throw new DomainError("Flow not found after save. Run younis-flow-batch-2026-12-22.sql in Supabase if you have not yet.");
+      return f;
+    });
+  }
+  override async deleteProductFlow(user: SessionUser, id: string): Promise<{ id: string }> {
+    await callRpc("delete_product_flow", { id, actor_id: user.id });
+    return { id };
+  }
+  override saveProductBatch(user: SessionUser, input: { id?: string; product_id: string; flow_id: string; batch_no: string; expiry_date?: string | null; active?: boolean }) {
+    return this.rpcEntity("save_product_batch", user, { ...input }, (db, result) => {
+      const b = db.product_batches.find((x) => x.id === (result.id ?? input.id));
+      if (!b) throw new DomainError("Batch not found after save. Run younis-flow-batch-2026-12-22.sql in Supabase if you have not yet.");
+      return b;
+    });
+  }
+  override async deleteProductBatch(user: SessionUser, id: string): Promise<{ id: string }> {
+    await callRpc("delete_product_batch", { id, actor_id: user.id });
+    return { id };
   }
   override saveCategory(user: SessionUser, input: { id?: string; name: string; parent_id?: string | null; active?: boolean }) {
     return this.rpcEntity("save_master", user, { table: "categories", data: input }, (db, result) => {

@@ -260,6 +260,8 @@ export function buildSeedDb(): Db {
     units: [],
     products: [],
     product_units: [],
+    product_flows: [],
+    product_batches: [],
     price_history: [],
     stock_movements: [],
     parties: [],
