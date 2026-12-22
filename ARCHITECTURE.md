@@ -254,16 +254,45 @@ Entities (fields; `?` = nullable):
   gst_amount, grand_total, paid_amount (cash/bank at invoice), remarks?,
   cancel_reason?, created_by, created_at.
   SaleLine: id, invoice_id, product_id, qty, unit_id, factor, qty_base,
-  rate, discount_pct, discount_amount, amount, cogs.
+  rate, discount_pct, discount_amount, amount, cogs, flow_id?, batch_id?,
+  batch_no?, expiry_date?, bonus_qty?, trade_offer?.
 - SaleReturn: id, number, date, invoice_id, party_id, reason, total,
   status, created_by. SaleReturnLine: id, return_id, sale_line_id,
   product_id, qty_base, rate, amount, action ('restock'|'damage'), cogs.
 - PurchaseInvoice: id, number, fy, date, party_id, supplier_bill_no?,
   supplier_bill_date?, status, gross_total, discount_total, other_charges,
   landed (bool), grand_total, paid_amount, remarks?, cancel_reason?,
-  created_by. PurchaseLine: id, invoice_id, product_id, qty, unit_id,
-  factor, qty_base, rate, discount_pct, discount_amount, amount,
-  landed_unit_cost.
+  created_by, purchase_type? ('credit'|'cash'), store_name?, despatch?,
+  less_unloading?, less_freight?, less_leakage?, consumer_offer?,
+  trade_offer?. PurchaseLine: like SaleLine + landed_unit_cost (no cogs).
+- ProductFlow: id, product_id, name (unique per product), active,
+  created_at. ProductBatch: id, product_id, flow_id, batch_no (unique per
+  flow), expiry_date?, active, created_at. Db adds product_flows +
+  product_batches; StockMovement adds flow_id?/batch_id?.
+  ProductWithStock.flows: (ProductFlow & {batches: (ProductBatch &
+  {qty_on_hand})[]})[] — batch qty derived from movements' batch_id.
+  Store adds deleteProduct(user,id)→{id} (blocked with counts when any
+  sale/purchase/return line or stock movement references the product;
+  else removes product/units/price_history/flows/batches + audit),
+  saveProductFlow/deleteProductFlow, saveProductBatch/deleteProductBatch
+  (ownership + uniqueness validated; delete blocked when lines/movements
+  reference them; deleting a flow also removes its unreferenced batches).
+  Sale/purchase lines: flow must belong to product, batch to flow+product;
+  purchase batch_no without batch_id finds/creates the batch under the
+  flow (flow required). Stock moves (qty+bonus_qty)×factor (qty_base
+  includes bonus); line amount = qty×rate − discount − trade_offer;
+  discount_total = line discounts + line trade offers + invoice discount.
+  Sale with a batch selected cannot exceed that batch's on-hand qty
+  (unless allow_negative_stock). Purchase footer deductions
+  (less_unloading/freight/leakage + consumer_offer + trade_offer) reduce
+  grand_total and credit Discounts Received; purchase_type 'cash'
+  requires paid (cash+bank+cheque) ≥ grand_total. Return/cancel reversal
+  movements carry the original flow_id/batch_id. Supabase: run
+  ~/workspace/your_files/younis-flow-batch-2026-12-22.sql after the setup
+  SQL (tables/columns/RPCs delete_product, save/delete_product_flow,
+  save/delete_product_batch + replaced process_sale/process_purchase/
+  returns/cancel_document); reads tolerate the tables missing (→ [])
+  until it is run.
 - PurchaseReturn: like SaleReturn (vs purchase invoice).
 - Voucher: id, number, type ('sales'|'purchase'|'cash_receipt'|
   'cash_payment'|'bank_receipt'|'bank_payment'|'journal'|'contra'),
