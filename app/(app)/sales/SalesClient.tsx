@@ -29,6 +29,7 @@ export default function SalesClient(props: {
   sales: Rec[];
   parties: Rec[];
   products: Rec[];
+  categories?: Rec[];
   salesmen: Rec[];
   banks: Rec[];
   units: Rec[];
@@ -69,6 +70,7 @@ export default function SalesClient(props: {
       id: s(p.id), name: s(p.name), code: s(p.code), type: s(p.type),
       balance: n(p.balance), price_level: s(p.price_level) || "retail",
       credit_limit: n(p.credit_limit), phone: s(p.phone) || null,
+      address: s(p.address) || undefined, city: s(p.city) || undefined,
       salesman_id: s(p.salesman_id) || null, is_walkin: Boolean(p.is_walkin),
     }));
   const productOptions: ProductOption[] = props.products
@@ -78,6 +80,14 @@ export default function SalesClient(props: {
       qty_on_hand: n(p.qty_on_hand), price_retail: n(p.price_retail), price_wholesale: n(p.price_wholesale),
       price_dealer: n(p.price_dealer), cost_price: n(p.cost_price), min_price: n(p.min_price),
       base_unit_id: s(p.base_unit_id),
+      category_id: s(p.category_id) || undefined, category_name: s(p.category_name) || undefined,
+      flows: Array.isArray(p.flows) ? (p.flows as Rec[]).map((f) => ({
+        id: s(f.id), name: s(f.name), active: f.active !== false,
+        batches: Array.isArray(f.batches) ? (f.batches as Rec[]).map((b) => ({
+          id: s(b.id), batch_no: s(b.batch_no), expiry_date: s(b.expiry_date) || undefined,
+          qty_on_hand: b.qty_on_hand !== undefined ? n(b.qty_on_hand) : undefined, active: b.active !== false,
+        })) : [],
+      })) : [],
       units: Array.isArray(p.units) ? (p.units as Rec[]).map((u) => ({ unit_id: s(u.unit_id), factor: n(u.factor) })) : [],
     }));
   const bankOptions: BankOption[] = props.banks.map((b) => ({
@@ -289,6 +299,7 @@ export default function SalesClient(props: {
       <Modal open={newOpen} onClose={() => setNewOpen(false)} title="New Sale Invoice" size="full">
         <InvoiceEditor
           mode="sale"
+          categories={(props.categories ?? []).map((c) => ({ id: s(c.id), name: s(c.name) }))}
           parties={customers}
           products={productOptions}
           units={unitList}

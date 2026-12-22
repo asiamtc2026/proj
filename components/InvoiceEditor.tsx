@@ -4,21 +4,29 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { FormField } from "./Fields";
 import { ConfirmDialog } from "./Modal";
 import { BankAccountPicker, PartyPicker, ProductPicker, priceForLevel, type BankOption, type PartyOption, type ProductOption } from "./Pickers";
-import { fmtMoney, fmtNum, round2, todayISO } from "./format";
+import { fmtDate, fmtMoney, fmtNum, round2, todayISO } from "./format";
 import { errText, type ActionResult } from "./contract";
 
 export interface EditorLine {
+  category_id: string;
   product_id: string;
+  flow_id: string;
+  batch_id: string;
+  batch_no: string;
+  expiry_date: string;
   qty: string;
+  bonus_qty: string;
   unit_id: string;
   rate: string;
   discount_pct: string;
+  trade_offer: string;
 }
 
 export interface InvoiceEditorProps {
   mode: "sale" | "purchase";
   parties: PartyOption[];
   products: ProductOption[];
+  categories?: { id: string; name: string }[];
   units: { id: string; name: string }[];
   salesmen?: { id: string; name: string }[];
   banks: BankOption[];
@@ -32,10 +40,10 @@ export interface InvoiceEditorProps {
   onSaved: (result: ActionResult) => void;
 }
 
-const emptyLine = (): EditorLine => ({ product_id: "", qty: "1", unit_id: "", rate: "", discount_pct: "0" });
+const emptyLine = (): EditorLine => ({ category_id: "", product_id: "", flow_id: "", batch_id: "", batch_no: "", expiry_date: "", qty: "1", bonus_qty: "0", unit_id: "", rate: "", discount_pct: "0", trade_offer: "0" });
 
 export default function InvoiceEditor(props: InvoiceEditorProps) {
-  const { mode, parties, products, units, salesmen = [], banks, gstEnabled, gstRate, rateEdit, seeCost } = props;
+  const { mode, parties, products, categories = [], units, salesmen = [], banks, gstEnabled, gstRate, rateEdit, seeCost } = props;
   const isSale = mode === "sale";
 
   const [date, setDate] = useState(todayISO());
@@ -54,10 +62,22 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
   const [billNo, setBillNo] = useState("");
   const [billDate, setBillDate] = useState(todayISO());
   const [landed, setLanded] = useState(true);
+  const [purchaseType, setPurchaseType] = useState<"credit" | "cash">("credit");
+  const [storeName, setStoreName] = useState("GODAM 1");
+  const [customStore, setCustomStore] = useState("");
+  const [despatch, setDespatch] = useState("");
+  const [lessUnloading, setLessUnloading] = useState("0");
+  const [lessFreight, setLessFreight] = useState("0");
+  const [lessLeakage, setLessLeakage] = useState("0");
+  const [consumerOffer, setConsumerOffer] = useState("0");
+  const [footerTradeOffer, setFooterTradeOffer] = useState("0");
   const [extraCosts, setExtraCosts] = useState<{ label: string; amount: string; landed: boolean }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // Synchronous guard: busy state alone updates async, so a fast double
+  // click could fire submit twice before the button disables.
+  const submittingRef = useRef(false);
   const [confirmKind, setConfirmKind] = useState<null | "credit" | "duplicate" | "cheque">(null);
   // Keyboard flow refs: Date -> Customer -> Salesman -> Item -> Qty -> Rate -> next Item.
   const partyInputRef = useRef<HTMLInputElement>(null);
@@ -77,6 +97,14 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
   const showPayment = !isSale || Boolean(party?.is_walkin);
   const unitName = (id: string) => units.find((u) => u.id === id)?.name ?? "";
   const productOf = (id: string) => products.find((p) => p.id === id);
+  // Categories from the page; fall back to whatever the products carry.
+  const allCategories = categories.length > 0
+    ? categories
+    : [...new Map(products.filter((p) => p.category_id).map((p) => [p.category_id as string, { id: p.category_id as string, name: p.category_name || (p.category_id as string) }])).values()];
+  const flowsOf = (p?: ProductOption) => (p?.flows ?? []).filter((f) => f.active !== false);
+  const flowOf = (l: EditorLine) => flowsOf(productOf(l.product_id)).find((f) => f.id === l.flow_id);
+  const batchesOf = (l: EditorLine) => (flowOf(l)?.batches ?? []).filter((b) => b.active !== false);
+  const batchOf = (l: EditorLine) => batchesOf(l).find((b) => b.id === l.batch_id);
 
   const unitOptions = (p?: ProductOption) => {
     if (!p) return [];
@@ -99,30 +127,37 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
       const discPct = Number(l.discount_pct) || 0;
       const gross = round2(qty * rate);
       const disc = round2((gross * discPct) / 100);
-      return { gross, disc, amount: round2(gross - disc), qtyBase: qty * factorOf(l) };
+      const trade = round2(Number(l.trade_offer) || 0);
+      return { gross, disc, trade, amount: round2(gross - disc - trade), qtyBase: qty * factorOf(l) };
     });
     const grossTotal = round2(rows.reduce((a, r) => a + r.gross, 0));
     const lineDisc = round2(rows.reduce((a, r) => a + r.disc, 0));
     const netLines = round2(rows.reduce((a, r) => a + r.amount, 0));
     const invDiscAmt = invDiscMode === "pct" ? round2((netLines * (Number(invDisc) || 0)) / 100) : round2(Number(invDisc) || 0);
     const charges = isSale ? round2(Number(otherCharges) || 0) : round2(extraCosts.reduce((a, c) => a + (Number(c.amount) || 0), 0));
-    const taxable = round2(netLines + charges - invDiscAmt);
+    const lineTrade = round2(rows.reduce((a, r) => a + r.trade, 0));
+    const deductions = isSale ? 0 : round2(
+      (Number(lessUnloading) || 0) + (Number(lessFreight) || 0) + (Number(lessLeakage) || 0) +
+      (Number(consumerOffer) || 0) + (Number(footerTradeOffer) || 0),
+    );
+    const taxable = round2(netLines + charges - invDiscAmt - deductions);
     const gst = isSale && gstEnabled ? round2((taxable * gstRate) / 100) : 0;
     const grand = round2(taxable + gst);
     const chequeAmt = useCheque ? Number(cheque.amount) || 0 : 0;
     const paid = round2((Number(paidCash) || 0) + (Number(paidBank) || 0) + chequeAmt);
     const balance = round2(grand - paid);
-    return { rows, grossTotal, lineDisc, netLines, invDiscAmt, charges, taxable, gst, grand, paid, balance };
+    return { rows, grossTotal, lineDisc, lineTrade, deductions, netLines, invDiscAmt, charges, taxable, gst, grand, paid, balance };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, invDiscMode, invDisc, otherCharges, extraCosts, gstEnabled, gstRate, isSale, paidCash, paidBank, useCheque, cheque.amount, products]);
+  }, [lines, invDiscMode, invDisc, otherCharges, extraCosts, gstEnabled, gstRate, isSale, paidCash, paidBank, useCheque, cheque.amount, products, lessUnloading, lessFreight, lessLeakage, consumerOffer, footerTradeOffer]);
 
   const stockWarnings = lines
     .map((l, i) => {
       const p = productOf(l.product_id);
       if (!p || !isSale) return null;
       const need = computed.rows[i]?.qtyBase ?? 0;
-      const have = p.qty_on_hand ?? 0;
-      if (need > have) return `${p.name}: need ${fmtNum(need)} but only ${fmtNum(have)} in stock.`;
+      const batch = batchOf(l);
+      const have = batch?.qty_on_hand ?? p.qty_on_hand ?? 0;
+      if (need > have) return `${p.name}${batch ? ` (batch ${batch.batch_no})` : ""}: need ${fmtNum(need)} but only ${fmtNum(have)} in stock.`;
       return null;
     })
     .filter(Boolean) as string[];
@@ -154,10 +189,29 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
     setLines(lines.map((l, li) => (li === i ? { ...l, ...patch } : l)));
 
   const pickProduct = (i: number, id: string, p?: ProductOption) => {
-    if (!p) { setLine(i, { product_id: id }); return; }
+    if (!p) { setLine(i, { product_id: id, flow_id: "", batch_id: "", batch_no: "", expiry_date: "" }); return; }
     const baseUnit = p.base_unit_id ?? "";
     const basePrice = isSale ? priceForLevel(p, party?.price_level) : p.cost_price ?? 0;
-    setLine(i, { product_id: id, unit_id: baseUnit, rate: String(basePrice) });
+    setLine(i, {
+      product_id: id,
+      category_id: p.category_id ?? lines[i].category_id,
+      flow_id: "", batch_id: "", batch_no: "", expiry_date: "",
+      unit_id: baseUnit, rate: String(basePrice),
+    });
+  };
+
+  // Category first: choosing one filters the product picker to that
+  // category and clears product/flow/batch on the line.
+  const changeCategory = (i: number, categoryId: string) =>
+    setLine(i, { category_id: categoryId, product_id: "", flow_id: "", batch_id: "", batch_no: "", expiry_date: "", unit_id: "", rate: "" });
+
+  const changeFlow = (i: number, flowId: string) =>
+    setLine(i, { flow_id: flowId, batch_id: "", batch_no: "", expiry_date: "" });
+
+  const changeBatch = (i: number, batchId: string) => {
+    const batch = batchesOf(lines[i]).find((b) => b.id === batchId);
+    if (!batch) { setLine(i, { batch_id: "", batch_no: "", expiry_date: "" }); return; }
+    setLine(i, { batch_id: batch.id, batch_no: batch.batch_no, expiry_date: batch.expiry_date ?? "" });
   };
 
   const advanceFromRate = (i: number) => {
@@ -191,10 +245,16 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         .filter((l) => l.product_id && Number(l.qty) > 0)
         .map((l) => ({
           product_id: l.product_id,
+          flow_id: l.flow_id || null,
+          batch_id: l.batch_id || null,
+          batch_no: l.batch_no.trim() || undefined,
+          expiry_date: l.expiry_date || undefined,
           qty: Number(l.qty),
+          bonus_qty: Number(l.bonus_qty) || 0,
           unit_id: l.unit_id,
           rate: l.rate === "" ? undefined : Number(l.rate),
           discount_pct: Number(l.discount_pct) || 0,
+          trade_offer: Number(l.trade_offer) || 0,
         })),
       invoice_discount_pct: invDiscMode === "pct" ? Number(invDisc) || 0 : undefined,
       invoice_discount_amount: invDiscMode === "amount" ? Number(invDisc) || 0 : undefined,
@@ -213,6 +273,14 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
     if (isSale) {
       input.salesman_id = salesmanId || null;
     } else {
+      input.purchase_type = purchaseType;
+      input.store_name = (storeName === "__custom" ? customStore.trim() : storeName) || "GODAM 1";
+      input.despatch = despatch.trim() || undefined;
+      input.less_unloading = Number(lessUnloading) || 0;
+      input.less_freight = Number(lessFreight) || 0;
+      input.less_leakage = Number(lessLeakage) || 0;
+      input.consumer_offer = Number(consumerOffer) || 0;
+      input.trade_offer = Number(footerTradeOffer) || 0;
       input.supplier_bill_no = billNo || undefined;
       input.supplier_bill_date = billNo ? billDate : undefined;
       input.landed = landed;
@@ -233,9 +301,16 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
       setError("Cheque number, bank and amount are required for a cheque payment.");
       return;
     }
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setBusy(true);
-    const res = await props.onSubmit(buildInput(overrides));
-    setBusy(false);
+    let res: ActionResult;
+    try {
+      res = await props.onSubmit(buildInput(overrides));
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
+    }
     if (res.ok) {
       if (res.warnings?.length) setWarnings(res.warnings);
       props.onSaved(res);
@@ -259,6 +334,14 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
       <div className="form-section">{isSale ? "Sale Details" : "Purchase Details"}</div>
       <div className="form-grid">
         <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} onKeyDown={(e) => { if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); focusSoon(partyInputRef.current); } }} /></FormField>
+        {!isSale && (
+          <FormField label="Purchase Type" required>
+            <select value={purchaseType} onChange={(e) => setPurchaseType(e.target.value as "credit" | "cash")}>
+              <option value="credit">CREDIT</option>
+              <option value="cash">CASH</option>
+            </select>
+          </FormField>
+        )}
         <FormField label={isSale ? "Customer" : "Supplier"} required>
           <PartyPicker
             parties={parties}
@@ -287,10 +370,30 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
             </select>
           </FormField>
         )}
+        {!isSale && party && (
+          <>
+            <FormField label="Vendor ID"><input value={party.code ?? ""} readOnly /></FormField>
+            <FormField label="Vendor Name"><input value={party.name} readOnly /></FormField>
+            <FormField label="Address"><input value={party.address ?? ""} readOnly /></FormField>
+            <FormField label="City"><input value={party.city ?? ""} readOnly /></FormField>
+          </>
+        )}
         {!isSale && (
           <>
-            <FormField label="Supplier Bill No."><input value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="Supplier's bill number" /></FormField>
+            <FormField label="Store / Godam">
+              <select value={storeName} onChange={(e) => setStoreName(e.target.value)}>
+                <option value="GODAM 1">GODAM 1</option>
+                <option value="GODAM 2">GODAM 2</option>
+                <option value="GODAM 3">GODAM 3</option>
+                <option value="__custom">Custom…</option>
+              </select>
+              {storeName === "__custom" && (
+                <input value={customStore} onChange={(e) => setCustomStore(e.target.value)} placeholder="Store / godam name" style={{ marginTop: 6 }} />
+              )}
+            </FormField>
+            <FormField label="Invoice / Supplier Bill No."><input value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="Supplier's bill number" /></FormField>
             <FormField label="Supplier Bill Date"><input type="date" value={billDate} onChange={(e) => setBillDate(e.target.value)} /></FormField>
+            <FormField label="Despatch"><input value={despatch} onChange={(e) => setDespatch(e.target.value)} placeholder="Despatch details" /></FormField>
           </>
         )}
       </div>
@@ -304,14 +407,20 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
 
       <div className="form-section">Items</div>
       <div className="line-editor">
-        <table>
+        <table style={{ minWidth: isSale ? 1180 : 1400 }}>
           <thead>
             <tr>
-              <th style={{ minWidth: 340 }}>Product</th>
+              <th style={{ minWidth: 150 }}>Category</th>
+              <th style={{ minWidth: 260 }}>Product</th>
+              <th style={{ minWidth: 140 }}>Flow</th>
+              <th style={{ minWidth: 200 }}>Batch</th>
+              {!isSale && <th style={{ minWidth: 140 }}>Expiry Date</th>}
               <th>Unit</th>
               <th>Qty</th>
+              <th>Bonus</th>
               <th>Rate (Rs)</th>
               {!isSale && <th>Disc %</th>}
+              <th>Trade Offer</th>
               <th>Amount</th>
               <th></th>
             </tr>
@@ -321,18 +430,69 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               const p = productOf(l.product_id);
               const row = computed.rows[i];
               const needBase = row?.qtyBase ?? 0;
-              const short = isSale && p && needBase > (p.qty_on_hand ?? 0);
+              const flows = flowsOf(p);
+              const batches = batchesOf(l);
+              const batch = batchOf(l);
+              const have = batch?.qty_on_hand ?? p?.qty_on_hand ?? 0;
+              const short = isSale && p && needBase > have;
+              const lineProducts = l.category_id ? products.filter((x) => x.category_id === l.category_id) : products;
               return (
                 <tr key={i}>
                   <td>
-                    <ProductPicker products={products} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} inputRef={(el) => { productRefs.current[i] = el; }} onPicked={() => focusSoon(qtyRefs.current[i], true)} />
+                    <select tabIndex={-1} value={l.category_id} onChange={(e) => changeCategory(i, e.target.value)} aria-label="Category">
+                      <option value="">All Categories</option>
+                      {allCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </td>
+                  <td>
+                    <ProductPicker products={lineProducts} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} inputRef={(el) => { productRefs.current[i] = el; }} onPicked={() => focusSoon(qtyRefs.current[i], true)} />
                     {p && (
                       <div className="stock-note" style={short ? { color: "var(--red)", fontWeight: 700 } : undefined}>
-                        Stock: {fmtNum(p.qty_on_hand ?? 0)}{needBase ? ` · This line: ${fmtNum(needBase)} base` : ""}
+                        Stock: {fmtNum(p.qty_on_hand ?? 0)}
+                        {batch ? ` · Batch qty: ${fmtNum(batch.qty_on_hand ?? 0)}` : ""}
+                        {needBase ? ` · This line: ${fmtNum(needBase)} base` : ""}
                         {seeCost && p.cost_price !== undefined ? ` · Cost ${fmtMoney(p.cost_price)}` : ""}
                       </div>
                     )}
+                    {l.category_id && lineProducts.length === 0 && (
+                      <div className="stock-note">No products in this category.</div>
+                    )}
                   </td>
+                  <td>
+                    <select tabIndex={-1} value={l.flow_id} onChange={(e) => changeFlow(i, e.target.value)} disabled={!p || flows.length === 0} aria-label="Flow">
+                      <option value="">{!p ? "Select product first" : flows.length === 0 ? "No flow" : "Select flow"}</option>
+                      {flows.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </select>
+                    {p && flows.length === 0 && <div className="stock-note">No flow for this product.</div>}
+                  </td>
+                  <td>
+                    <select tabIndex={-1} value={l.batch_id} onChange={(e) => changeBatch(i, e.target.value)} disabled={!l.flow_id} aria-label="Batch">
+                      <option value="">{!l.flow_id ? "Select flow first" : batches.length === 0 ? "No batches" : "Select batch"}</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.batch_no}{b.expiry_date ? ` · Exp ${fmtDate(b.expiry_date)}` : ""}{b.qty_on_hand !== undefined ? ` · Qty ${fmtNum(b.qty_on_hand)}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {!isSale && l.flow_id && !l.batch_id && (
+                      <input
+                        tabIndex={-1}
+                        value={l.batch_no}
+                        onChange={(e) => setLine(i, { batch_no: e.target.value })}
+                        placeholder="Or type new batch no."
+                        aria-label="New batch number"
+                        style={{ marginTop: 6 }}
+                      />
+                    )}
+                    {batch && (
+                      <div className="stock-note">
+                        Batch qty: {fmtNum(batch.qty_on_hand ?? 0)}{batch.expiry_date ? ` · Exp ${fmtDate(batch.expiry_date)}` : ""}
+                      </div>
+                    )}
+                  </td>
+                  {!isSale && (
+                    <td><input tabIndex={-1} type="date" value={l.expiry_date} onChange={(e) => setLine(i, { expiry_date: e.target.value })} aria-label="Expiry date" /></td>
+                  )}
                   <td>
                     <select tabIndex={-1} value={l.unit_id} onChange={(e) => changeUnit(i, e.target.value)} disabled={!p}>
                       {unitOptions(p).map((o) => (
@@ -341,8 +501,10 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
                     </select>
                   </td>
                   <td><input ref={(el) => { qtyRefs.current[i] = el; }} type="number" min="0" step="1" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} onKeyDown={(e) => { if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") { e.preventDefault(); focusSoon(rateRefs.current[i], true); } }} /></td>
+                  <td><input tabIndex={-1} type="number" min="0" step="1" value={l.bonus_qty} onChange={(e) => setLine(i, { bonus_qty: e.target.value })} aria-label="Bonus quantity" /></td>
                   <td><input ref={(el) => { rateRefs.current[i] = el; }} type="number" min="0" step="0.01" value={l.rate} readOnly={!rateEdit && isSale} onChange={(e) => setLine(i, { rate: e.target.value })} onKeyDown={rateKey(i)} /></td>
-                  {!isSale && <td><input type="number" min="0" max="100" step="0.01" value={l.discount_pct} onChange={(e) => setLine(i, { discount_pct: e.target.value })} /></td>}
+                  {!isSale && <td><input tabIndex={-1} type="number" min="0" max="100" step="0.01" value={l.discount_pct} onChange={(e) => setLine(i, { discount_pct: e.target.value })} /></td>}
+                  <td><input tabIndex={-1} type="number" min="0" step="0.01" value={l.trade_offer} onChange={(e) => setLine(i, { trade_offer: e.target.value })} aria-label="Trade offer amount" /></td>
                   <td className="num">{fmtMoney(row?.amount ?? 0)}</td>
                   <td><button type="button" tabIndex={-1} className="btn btn-small" onClick={() => setLines(lines.length > 1 ? lines.filter((_, li) => li !== i) : [emptyLine()])}>Remove</button></td>
                 </tr>
@@ -373,6 +535,18 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               </FormField>
             )}
           </div>
+          {!isSale && (
+            <div>
+              <div className="form-section">Less / Offers</div>
+              <div className="form-grid-3">
+                <FormField label="Less Unloading"><input type="number" min="0" step="0.01" value={lessUnloading} onChange={(e) => setLessUnloading(e.target.value)} /></FormField>
+                <FormField label="Less Freight"><input type="number" min="0" step="0.01" value={lessFreight} onChange={(e) => setLessFreight(e.target.value)} /></FormField>
+                <FormField label="Less Leakage"><input type="number" min="0" step="0.01" value={lessLeakage} onChange={(e) => setLessLeakage(e.target.value)} /></FormField>
+                <FormField label="Consumer Offer"><input type="number" min="0" step="0.01" value={consumerOffer} onChange={(e) => setConsumerOffer(e.target.value)} /></FormField>
+                <FormField label="Trade Offer"><input type="number" min="0" step="0.01" value={footerTradeOffer} onChange={(e) => setFooterTradeOffer(e.target.value)} /></FormField>
+              </div>
+            </div>
+          )}
           {!isSale && (
             <div>
               <div className="form-section">Additional Costs</div>
@@ -423,9 +597,18 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
           <div className="t-row"><span>Gross Total</span><span>{fmtMoney(computed.grossTotal)}</span></div>
           {!isSale && <div className="t-row"><span>Line Discounts</span><span>- {fmtMoney(computed.lineDisc)}</span></div>}
           {!isSale && <div className="t-row"><span>Invoice Discount</span><span>- {fmtMoney(computed.invDiscAmt)}</span></div>}
+          {computed.lineTrade > 0 && <div className="t-row"><span>Trade Offer (lines)</span><span>- {fmtMoney(computed.lineTrade)}</span></div>}
+          {!isSale && (<>
+            <div className="t-row"><span>Less Unloading</span><span>- {fmtMoney(Number(lessUnloading) || 0)}</span></div>
+            <div className="t-row"><span>Less Freight</span><span>- {fmtMoney(Number(lessFreight) || 0)}</span></div>
+            <div className="t-row"><span>Less Leakage</span><span>- {fmtMoney(Number(lessLeakage) || 0)}</span></div>
+            <div className="t-row"><span>Consumer Offer</span><span>- {fmtMoney(Number(consumerOffer) || 0)}</span></div>
+            <div className="t-row"><span>Trade Offer</span><span>- {fmtMoney(Number(footerTradeOffer) || 0)}</span></div>
+            <div className="t-row"><span>Total Deductions</span><span>- {fmtMoney(computed.deductions)}</span></div>
+          </>)}
           <div className="t-row"><span>{isSale ? "Other Charges" : "Additional Costs"}</span><span>+ {fmtMoney(computed.charges)}</span></div>
           {isSale && gstEnabled && <div className="t-row"><span>GST ({gstRate}%)</span><span>+ {fmtMoney(computed.gst)}</span></div>}
-          <div className="t-row grand"><span>Grand Total</span><span>Rs {fmtMoney(computed.grand)}</span></div>
+          <div className="t-row grand"><span>{isSale ? "Grand Total" : "Net Amount / Grand Total"}</span><span>Rs {fmtMoney(computed.grand)}</span></div>
           {showPayment && <div className="t-row"><span>Paid (cash/bank/cheque)</span><span>{fmtMoney(computed.paid)}</span></div>}
           <div className="t-row"><span>{isSale ? "Balance (credit)" : "Balance payable"}</span><span className={computed.balance > 0 ? "warn" : "pos"}>{fmtMoney(computed.balance)}</span></div>
         </div>

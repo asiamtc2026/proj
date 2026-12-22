@@ -28,7 +28,7 @@ export default async function SalesPage({
   const returnInvoiceId = sp(params.invoice, "");
   const store = getStore();
 
-  const [salesRes, partiesRes, productsRes, salesmen, banks, units, settings] = await Promise.all([
+  const [salesRes, partiesRes, productsRes, salesmen, banks, units, settings, categories] = await Promise.all([
     store.listSales(session, {
       from, to,
       status: status || undefined,
@@ -42,6 +42,7 @@ export default async function SalesPage({
     store.listBankAccounts(session).catch(() => []),
     store.listUnits(session).catch(() => []),
     store.getSettings(session).catch(() => null),
+    store.listCategories(session).catch(() => []),
   ]);
 
   const detailId = viewId || returnInvoiceId;
@@ -84,6 +85,7 @@ export default async function SalesPage({
         sales={(salesRes?.rows ?? []) as never}
         parties={(partiesRes?.rows ?? []) as never}
         products={(productsRes?.rows ?? []) as never}
+        categories={categories as never}
         salesmen={salesmen as never}
         banks={banks as never}
         units={units as never}
