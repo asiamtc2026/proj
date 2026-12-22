@@ -4,13 +4,18 @@ import { toast } from "@/components/Toast";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   deactivateProductAction,
+  deleteProductAction,
+  deleteProductBatchAction,
+  deleteProductFlowAction,
   importProductsAction,
   saveCategoryAction,
   saveProductAction,
+  saveProductBatchAction,
+  saveProductFlowAction,
   saveUnitAction,
 } from "@/app/actions/inventory";
 import Barcode from "@/components/Barcode";
@@ -20,7 +25,7 @@ import { FormField } from "@/components/Fields";
 import { ConfirmDialog, Modal } from "@/components/Modal";
 import { NavSelect } from "@/components/NavSelect";
 import PrintButton from "@/components/PrintButton";
-import { fmtDateTime, fmtMoney, fmtNum } from "@/components/format";
+import { fmtDate, fmtDateTime, fmtMoney, fmtNum } from "@/components/format";
 import { errText, type ActionResult } from "@/components/contract";
 
 type Rec = Record<string, unknown>;
@@ -28,6 +33,43 @@ const s = (v: unknown) => String(v ?? "");
 const n = (v: unknown) => Number(v ?? 0);
 
 interface AltUnit { unit_id: string; factor: string }
+
+interface FlowBatch {
+  id: string;
+  batch_no: string;
+  expiry_date: string | null;
+  qty_on_hand: number;
+  active: boolean;
+}
+interface ProdFlow {
+  id: string;
+  name: string;
+  active: boolean;
+  batches: FlowBatch[];
+}
+
+function normBatch(v: unknown): FlowBatch {
+  const b = (v && typeof v === "object" ? v : {}) as Rec;
+  return {
+    id: s(b.id),
+    batch_no: s(b.batch_no),
+    expiry_date: b.expiry_date ? s(b.expiry_date).slice(0, 10) : null,
+    qty_on_hand: n(b.qty_on_hand),
+    active: b.active !== false,
+  };
+}
+function normFlows(v: unknown): ProdFlow[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((item) => {
+    const fl = (item && typeof item === "object" ? item : {}) as Rec;
+    return {
+      id: s(fl.id),
+      name: s(fl.name),
+      active: fl.active !== false,
+      batches: Array.isArray(fl.batches) ? fl.batches.map(normBatch) : [],
+    };
+  }).filter((fl) => fl.id);
+}
 
 function emptyProduct(): Rec {
   return {
@@ -69,6 +111,30 @@ export default function InventoryClient({
   const [altUnits, setAltUnits] = useState<AltUnit[]>([]);
   const [confirmDup, setConfirmDup] = useState(false);
   const [deactivateTarget, setDeactivateTarget] = useState<Rec | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Rec | null>(null);
+  /* Flows & batches (inside the product edit modal) */
+  const [flows, setFlows] = useState<ProdFlow[]>([]);
+  const [newFlowName, setNewFlowName] = useState("");
+  const [editingFlow, setEditingFlow] = useState<{ id: string; name: string } | null>(null);
+  const [batchForms, setBatchForms] = useState<Record<string, { batch_no: string; expiry_date: string; editingId: string }>>({});
+  const [flowError, setFlowError] = useState<string | null>(null);
+  const [confirmDeleteFlowId, setConfirmDeleteFlowId] = useState("");
+  const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState("");
+  const [opBusyKeys, setOpBusyKeys] = useState<string[]>([]);
+  const opBusyRef = useRef<Set<string>>(new Set());
+  const opBusy = (key: string) => opBusyKeys.includes(key);
+  /** Duplicate guard: same operation key can never run twice at once. */
+  const runOp = async (key: string, fn: () => Promise<void>) => {
+    if (opBusyRef.current.has(key)) return;
+    opBusyRef.current.add(key);
+    setOpBusyKeys((ks) => [...ks, key]);
+    try {
+      await fn();
+    } finally {
+      opBusyRef.current.delete(key);
+      setOpBusyKeys((ks) => ks.filter((k) => k !== key));
+    }
+  };
   const [statusFilter, setStatusFilter] = useState("active");
   const [catFilter, setCatFilter] = useState("");
 
@@ -84,17 +150,148 @@ export default function InventoryClient({
   );
 
   const openProduct = (p?: Rec) => {
-    setError(null); setWarning(null);
+    setError(null); setWarning(null); setFlowError(null);
+    setNewFlowName(""); setEditingFlow(null); setBatchForms({});
+    setConfirmDeleteFlowId(""); setConfirmDeleteBatchId("");
     if (p) {
       setForm({ ...emptyProduct(), ...p });
       const pu = Array.isArray(p.units) ? (p.units as Rec[]) : [];
       setAltUnits(pu.map((u) => ({ unit_id: s(u.unit_id), factor: s(u.factor) })));
+      setFlows(normFlows(p.flows));
     } else {
       setForm(emptyProduct());
       setAltUnits([]);
+      setFlows([]);
     }
     setProdOpen(true);
   };
+
+  /* ---------------- Product delete + flows/batches ---------------- */
+  const deleteProduct = () =>
+    runOp("delete-product", async () => {
+      if (!deleteTarget) return;
+      const res = (await deleteProductAction(s(deleteTarget.id))) as unknown as ActionResult;
+      if (res.ok) {
+        toast("Product deleted.");
+        setDeleteTarget(null);
+        router.refresh();
+      } else {
+        // Referenced products are protected server-side; show that message.
+        const msg = errText(res, "Could not delete the product.");
+        toast(msg, true);
+        setError(msg);
+        setDeleteTarget(null);
+      }
+    });
+
+  const flowFail = (res: ActionResult, fallback: string) => {
+    const msg = errText(res, fallback);
+    setFlowError(msg);
+    toast(msg, true);
+  };
+
+  const saveFlow = (input: { id?: string; name: string }) =>
+    runOp(input.id ? `save-flow:${input.id}` : "add-flow", async () => {
+      const productId = s(form.id);
+      if (!productId || !input.name.trim()) return;
+      setFlowError(null);
+      const res = (await saveProductFlowAction({
+        id: input.id,
+        product_id: productId,
+        name: input.name.trim(),
+        active: true,
+      })) as unknown as ActionResult & { flow?: unknown };
+      if (!res.ok) { flowFail(res, "Could not save the flow."); return; }
+      const saved = normFlows([res.flow])[0];
+      setFlows((prev) => {
+        if (input.id) {
+          return prev.map((fl) =>
+            fl.id === input.id
+              ? { ...fl, name: saved?.name || input.name.trim(), active: saved?.active ?? fl.active }
+              : fl,
+          );
+        }
+        const created: ProdFlow = saved ?? { id: "", name: input.name.trim(), active: true, batches: [] };
+        return created.id ? [...prev, created] : prev;
+      });
+      if (input.id) setEditingFlow(null); else setNewFlowName("");
+      toast(input.id ? "Flow updated." : "Flow added.");
+      router.refresh();
+    });
+
+  const deleteFlow = (flow: ProdFlow) =>
+    runOp(`delete-flow:${flow.id}`, async () => {
+      setFlowError(null);
+      const res = (await deleteProductFlowAction(flow.id)) as unknown as ActionResult;
+      setConfirmDeleteFlowId("");
+      if (!res.ok) { flowFail(res, "Could not delete the flow."); return; }
+      setFlows((prev) => prev.filter((fl) => fl.id !== flow.id));
+      if (editingFlow?.id === flow.id) setEditingFlow(null);
+      toast("Flow deleted.");
+      router.refresh();
+    });
+
+  const batchFormFor = (flowId: string) =>
+    batchForms[flowId] ?? { batch_no: "", expiry_date: "", editingId: "" };
+  const setBatchForm = (flowId: string, patch: Partial<{ batch_no: string; expiry_date: string; editingId: string }>) =>
+    setBatchForms((prev) => ({ ...prev, [flowId]: { ...batchFormFor(flowId), ...patch } }));
+
+  const saveBatch = (flow: ProdFlow) => {
+    const bf = batchFormFor(flow.id);
+    return runOp(bf.editingId ? `save-batch:${bf.editingId}` : `add-batch:${flow.id}`, async () => {
+      const productId = s(form.id);
+      if (!productId || !bf.batch_no.trim()) return;
+      setFlowError(null);
+      const res = (await saveProductBatchAction({
+        id: bf.editingId || undefined,
+        product_id: productId,
+        flow_id: flow.id,
+        batch_no: bf.batch_no.trim(),
+        expiry_date: bf.expiry_date || null,
+        active: true,
+      })) as unknown as ActionResult & { batch?: unknown };
+      if (!res.ok) { flowFail(res, "Could not save the batch."); return; }
+      const savedRaw = res.batch && typeof res.batch === "object" ? normBatch(res.batch) : null;
+      const saved: FlowBatch | null = savedRaw?.id
+        ? { ...savedRaw, batch_no: savedRaw.batch_no || bf.batch_no.trim(), expiry_date: savedRaw.expiry_date ?? (bf.expiry_date || null) }
+        : bf.editingId
+          ? { id: bf.editingId, batch_no: bf.batch_no.trim(), expiry_date: bf.expiry_date || null, qty_on_hand: flow.batches.find((b) => b.id === bf.editingId)?.qty_on_hand ?? 0, active: true }
+          : null;
+      if (saved) {
+        setFlows((prev) =>
+          prev.map((fl) =>
+            fl.id !== flow.id
+              ? fl
+              : {
+                  ...fl,
+                  batches: bf.editingId
+                    ? fl.batches.map((b) => (b.id === bf.editingId ? { ...saved, qty_on_hand: b.qty_on_hand } : b))
+                    : [...fl.batches, saved],
+                },
+          ),
+        );
+      }
+      setBatchForm(flow.id, { batch_no: "", expiry_date: "", editingId: "" });
+      toast(bf.editingId ? "Batch updated." : "Batch added.");
+      router.refresh();
+    });
+  };
+
+  const deleteBatch = (flow: ProdFlow, batch: FlowBatch) =>
+    runOp(`delete-batch:${batch.id}`, async () => {
+      setFlowError(null);
+      const res = (await deleteProductBatchAction(batch.id)) as unknown as ActionResult;
+      setConfirmDeleteBatchId("");
+      if (!res.ok) { flowFail(res, "Could not delete the batch."); return; }
+      setFlows((prev) =>
+        prev.map((fl) => (fl.id === flow.id ? { ...fl, batches: fl.batches.filter((b) => b.id !== batch.id) } : fl)),
+      );
+      if (batchFormFor(flow.id).editingId === batch.id) {
+        setBatchForm(flow.id, { batch_no: "", expiry_date: "", editingId: "" });
+      }
+      toast("Batch deleted.");
+      router.refresh();
+    });
 
   const submitProduct = async (confirmDuplicate = false) => {
     // Duplicate-name warning (spec): the backend allows same names, so warn here first.
@@ -157,6 +354,16 @@ export default function InventoryClient({
           {canEdit && <button type="button" className="btn btn-small" onClick={() => openProduct(r)}>Edit</button>}
           <Link className="btn btn-small" href={`/inventory?tab=history&product=${s(r.id)}`}>History</Link>
           {canEdit && r.active !== false && <button type="button" className="btn btn-small" onClick={() => setDeactivateTarget(r)}>Deactivate</button>}
+          {canEdit && (
+            <button
+              type="button"
+              className="btn btn-small btn-danger"
+              disabled={opBusy("delete-product")}
+              onClick={() => setDeleteTarget(r)}
+            >
+              Delete
+            </button>
+          )}
         </span>
       ),
     },
@@ -547,6 +754,211 @@ export default function InventoryClient({
         ))}
         <button type="button" className="btn btn-small" onClick={() => setAltUnits([...altUnits, { unit_id: "", factor: "" }])}>+ Add Alternate Unit</button>
 
+        <h3 style={{ marginTop: 16 }}>Flows &amp; Batches</h3>
+        {!f("id") ? (
+          <p className="note">Save the product first, then open Edit to add its flows and batches.</p>
+        ) : (
+          <div>
+            {flowError && <div className="error">{flowError}</div>}
+            {flows.length === 0 && (
+              <p className="note">No flows yet for this product. Add the first flow below, then add batches under it.</p>
+            )}
+            {flows.map((flow) => {
+              const bf = batchFormFor(flow.id);
+              const batchBusy = opBusy(bf.editingId ? `save-batch:${bf.editingId}` : `add-batch:${flow.id}`);
+              return (
+                <div
+                  key={flow.id}
+                  style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 12, minWidth: 0 }}
+                >
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    {editingFlow?.id === flow.id ? (
+                      <>
+                        <input
+                          className="inp"
+                          style={{ flex: "1 1 160px", width: "auto", minWidth: 0 }}
+                          value={editingFlow.name}
+                          onChange={(e) => setEditingFlow({ id: flow.id, name: e.target.value })}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveFlow({ id: flow.id, name: editingFlow.name }); } }}
+                          aria-label="Flow name"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-small btn-primary"
+                          disabled={opBusy(`save-flow:${flow.id}`) || !editingFlow.name.trim()}
+                          onClick={() => saveFlow({ id: flow.id, name: editingFlow.name })}
+                        >
+                          {opBusy(`save-flow:${flow.id}`) ? "Saving…" : "Save Flow"}
+                        </button>
+                        <button type="button" className="btn btn-small" disabled={opBusy(`save-flow:${flow.id}`)} onClick={() => setEditingFlow(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <b style={{ flex: "1 1 auto", minWidth: 0, overflowWrap: "anywhere" }}>
+                          {flow.name}
+                          {flow.active === false ? <span className="muted"> (inactive)</span> : null}
+                        </b>
+                        {canEdit && confirmDeleteFlowId !== flow.id && (
+                          <>
+                            <button type="button" className="btn btn-small" onClick={() => setEditingFlow({ id: flow.id, name: flow.name })}>
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-small btn-danger"
+                              disabled={opBusy(`delete-flow:${flow.id}`)}
+                              onClick={() => setConfirmDeleteFlowId(flow.id)}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
+                        {canEdit && confirmDeleteFlowId === flow.id && (
+                          <>
+                            <span style={{ fontSize: 13 }}>Delete this flow and its batches?</span>
+                            <button
+                              type="button"
+                              className="btn btn-small btn-danger"
+                              disabled={opBusy(`delete-flow:${flow.id}`)}
+                              onClick={() => deleteFlow(flow)}
+                            >
+                              {opBusy(`delete-flow:${flow.id}`) ? "Deleting…" : "Yes, Delete"}
+                            </button>
+                            <button type="button" className="btn btn-small" disabled={opBusy(`delete-flow:${flow.id}`)} onClick={() => setConfirmDeleteFlowId("")}>
+                              No
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {flow.batches.length === 0 ? (
+                    <p className="note" style={{ margin: "8px 0" }}>No batches in this flow yet.</p>
+                  ) : (
+                    <div style={{ marginTop: 8 }}>
+                      {flow.batches.map((batch) => (
+                        <div
+                          key={batch.id}
+                          style={{
+                            display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center",
+                            padding: "6px 0", borderTop: "1px solid var(--border)", fontSize: 14,
+                          }}
+                        >
+                          <span style={{ flex: "1 1 140px", minWidth: 0, overflowWrap: "anywhere" }}>
+                            <b>{batch.batch_no}</b>
+                            {batch.active === false ? <span className="muted"> (inactive)</span> : null}
+                          </span>
+                          <span className="muted">Expiry: {batch.expiry_date ? fmtDate(batch.expiry_date) : "—"}</span>
+                          <span className="muted">Qty: {fmtNum(batch.qty_on_hand)}</span>
+                          {canEdit && confirmDeleteBatchId !== batch.id && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-small"
+                                onClick={() => setBatchForm(flow.id, { batch_no: batch.batch_no, expiry_date: batch.expiry_date ?? "", editingId: batch.id })}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-small btn-danger"
+                                disabled={opBusy(`delete-batch:${batch.id}`)}
+                                onClick={() => setConfirmDeleteBatchId(batch.id)}
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
+                          {canEdit && confirmDeleteBatchId === batch.id && (
+                            <>
+                              <span style={{ fontSize: 13 }}>Delete this batch?</span>
+                              <button
+                                type="button"
+                                className="btn btn-small btn-danger"
+                                disabled={opBusy(`delete-batch:${batch.id}`)}
+                                onClick={() => deleteBatch(flow, batch)}
+                              >
+                                {opBusy(`delete-batch:${batch.id}`) ? "Deleting…" : "Yes, Delete"}
+                              </button>
+                              <button type="button" className="btn btn-small" disabled={opBusy(`delete-batch:${batch.id}`)} onClick={() => setConfirmDeleteBatchId("")}>
+                                No
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {canEdit && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "end", marginTop: 10 }}>
+                      <div className="field" style={{ flex: "1 1 150px", margin: 0, minWidth: 0 }}>
+                        <label>{bf.editingId ? "Edit Batch No" : "Batch No"}</label>
+                        <input
+                          value={bf.batch_no}
+                          onChange={(e) => setBatchForm(flow.id, { batch_no: e.target.value })}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveBatch(flow); } }}
+                          placeholder="e.g. B-101"
+                        />
+                      </div>
+                      <div className="field" style={{ flex: "1 1 150px", margin: 0, minWidth: 0 }}>
+                        <label>Expiry Date</label>
+                        <input
+                          type="date"
+                          value={bf.expiry_date}
+                          onChange={(e) => setBatchForm(flow.id, { expiry_date: e.target.value })}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-small btn-primary"
+                        disabled={batchBusy || !bf.batch_no.trim()}
+                        onClick={() => saveBatch(flow)}
+                      >
+                        {batchBusy ? "Saving…" : bf.editingId ? "Save Batch" : "Add Batch"}
+                      </button>
+                      {bf.editingId && (
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={batchBusy}
+                          onClick={() => setBatchForm(flow.id, { batch_no: "", expiry_date: "", editingId: "" })}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {canEdit && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "end" }}>
+                <div className="field" style={{ flex: "1 1 200px", margin: 0, minWidth: 0 }}>
+                  <label>New Flow Name</label>
+                  <input
+                    value={newFlowName}
+                    onChange={(e) => setNewFlowName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveFlow({ name: newFlowName }); } }}
+                    placeholder="e.g. Flow 1"
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-small btn-primary"
+                  disabled={opBusy("add-flow") || !newFlowName.trim()}
+                  onClick={() => saveFlow({ name: newFlowName })}
+                >
+                  {opBusy("add-flow") ? "Adding…" : "Add Flow"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <h3 style={{ marginTop: 16 }}>Prices (per base unit, Rs)</h3>
         <div className="form-grid-3">
           {seeCost && <FormField label="Cost Price"><input type="number" step="0.01" min="0" value={f("cost_price")} onChange={(e) => set("cost_price", e.target.value)} /></FormField>}
@@ -581,6 +993,16 @@ export default function InventoryClient({
           if (res.ok) { toast("Product deactivated."); setDeactivateTarget(null); router.refresh(); }
           else setError(errText(res, "Could not deactivate the product."));
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Product"
+        message={`Delete "${s(deleteTarget?.name)}" (${s(deleteTarget?.code)}) permanently? This cannot be undone. If the product is used in any purchase, sale or stock record, deletion will be blocked — use Deactivate instead.`}
+        confirmLabel="Delete Product"
+        busy={opBusy("delete-product")}
+        onCancel={() => { if (!opBusyRef.current.has("delete-product")) setDeleteTarget(null); }}
+        onConfirm={deleteProduct}
       />
     </div>
   );
