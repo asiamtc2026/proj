@@ -2415,8 +2415,10 @@ export function cancelVoucher(db: Db, user: SessionUser, id: string, reason: str
     fail("System vouchers cannot be cancelled from the ledger; cancel the source document instead.");
   const reversalDate = reversalDateFor(voucher.date);
   assertPeriodOpen(db, reversalDate);
+  if (voucher.reversed_by) fail(`Voucher ${voucher.number} is already deleted.`);
+  // Original stays posted + reversal posted = net zero; marking cancelled
+  // would double-count the reversal in balances.
   reverseVoucher(db, user, voucher, reversalDate, `Reversal of ${voucher.number}: ${reason.trim()}`);
-  voucher.status = "cancelled";
   audit(db, user, "cancel", "voucher", id, `Voucher ${voucher.number} cancelled: ${reason.trim()}`);
   return voucher;
 }
@@ -3102,3 +3104,331 @@ export function backupRestore(db: Db, user: SessionUser, json: string): void {
 
 // Re-exported for store convenience.
 export { partyPayable, partyReceivable, purchasePending, salePending, voucherCounterType };
+
+// ---------------------------------------------------------------------------
+// Edit/Delete everywhere (2026-12-24): every entry list gets Edit + Delete.
+// Deletes of posted entries reverse their voucher (balances restored);
+// master deletes are blocked while referenced, with a clear reason.
+// ---------------------------------------------------------------------------
+
+function referenced(db: Db, table: string, id: string): string | null {
+  const has = (rows: Record<string, unknown>[], key: string) => rows.some((r) => r[key] === id);
+  switch (table) {
+    case "categories":
+      if (has(db.products as never, "category_id")) return "products use this category";
+      if (has(db.categories as never, "parent_id")) return "sub-categories use this category";
+      return null;
+    case "units":
+      if (has(db.products as never, "base_unit_id") || has(db.product_units as never, "unit_id")) return "products use this unit";
+      return null;
+    case "parties":
+      if (has(db.sale_invoices as never, "party_id") || has(db.purchase_invoices as never, "party_id") ||
+          has(db.cheques as never, "party_id") || has(db.gl_lines as never, "party_id") ||
+          has(db.follow_ups as never, "party_id")) return "invoices/ledger entries use this party — use Deactivate instead";
+      return null;
+    case "accounts":
+      if (has(db.gl_lines as never, "account_id")) return "ledger entries use this account";
+      if (has(db.bank_accounts as never, "gl_account_id")) return "a bank account uses this account";
+      if (has(db.expenses as never, "head_account_id")) return "expenses use this head";
+      return null;
+    case "bank_accounts":
+      if (has(db.expenses as never, "bank_account_id") || has(db.cheques as never, "deposit_bank_account_id") ||
+          has(db.salaries as never, "bank_account_id")) return "entries use this bank account";
+      return null;
+    case "salesmen":
+      if (has(db.sale_invoices as never, "salesman_id") || has(db.parties as never, "salesman_id") ||
+          has(db.users as never, "salesman_id")) return "sales/parties use this salesman";
+      return null;
+    case "employees":
+      if (has(db.salaries as never, "employee_id") || has(db.employee_advances as never, "employee_id") ||
+          has(db.attendance as never, "employee_id")) return "salary/advance/attendance records use this employee";
+      return null;
+    default:
+      return null;
+  }
+}
+
+const MASTER_MODULE: Record<string, [string, string]> = {
+  categories: ["inventory", "Category"], units: ["inventory", "Unit"],
+  parties: ["parties", "Party"], accounts: ["ledger", "Account"],
+  bank_accounts: ["cashbank", "Bank account"], salesmen: ["salesmen", "Salesman"],
+  employees: ["employees", "Employee"], alerts: ["radar", "Alert"],
+};
+
+export function deleteMaster(db: Db, user: SessionUser, table: string, id: string): { id: string } {
+  const meta = MASTER_MODULE[table];
+  if (!meta) fail(`Delete is not available for ${table}.`);
+  assertCan(user, meta[0] as never, "cancel");
+  const rows = (db as unknown as Record<string, { id: string }[]>)[table];
+  const row = rows?.find((r) => r.id === id);
+  if (!row) fail(`${meta[1]} not found.`);
+  if (table === "accounts" && (row as unknown as { is_system?: boolean }).is_system) fail("System accounts cannot be deleted.");
+  if (table === "parties" && (row as unknown as Party).is_walkin) fail("The walk-in customer cannot be deleted.");
+  const ref = referenced(db, table, id);
+  if (ref) fail(`Cannot delete: ${ref}.`);
+  if (table === "bank_accounts") {
+    const bank = row as unknown as import("../types").BankAccount;
+    const glUsed = db.gl_lines.some((l) => l.account_id === bank.gl_account_id);
+    if (glUsed) fail("Cannot delete: ledger entries use this bank account.");
+    db.accounts = db.accounts.filter((a) => a.id !== bank.gl_account_id);
+  }
+  (db as unknown as Record<string, { id: string }[]>)[table] = rows.filter((r) => r.id !== id);
+  audit(db, user, "cancel", table, id, `${meta[1]} deleted`);
+  return { id };
+}
+
+export function saveFollowUp(db: Db, user: SessionUser, input: Parameters<typeof addFollowUp>[2] & { id?: string }) {
+  if (!input.id) return addFollowUp(db, user, input);
+  assertCan(user, "recovery", "edit");
+  const row = db.follow_ups.find((f) => f.id === input.id);
+  if (!row) fail("Follow-up not found.");
+  assertDate(input.date, "Follow-up date");
+  if (!input.remarks?.trim()) fail("Follow-up remarks are required.");
+  Object.assign(row, {
+    date: input.date, promise_date: input.promise_date ?? null,
+    next_followup_date: input.next_followup_date ?? null,
+    status: input.status, remarks: input.remarks.trim(),
+  });
+  audit(db, user, "update", "follow_up", row.id, "Follow-up edited");
+  return row;
+}
+
+export function deleteFollowUp(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "recovery", "cancel");
+  if (!db.follow_ups.some((f) => f.id === id)) fail("Follow-up not found.");
+  db.follow_ups = db.follow_ups.filter((f) => f.id !== id);
+  audit(db, user, "cancel", "follow_up", id, "Follow-up deleted");
+  return { id };
+}
+
+export function updateCheque(db: Db, user: SessionUser, id: string, input: Partial<ChequeInput>): Cheque {
+  assertCan(user, "cheques", "edit");
+  const cheque = db.cheques.find((c) => c.id === id);
+  if (!cheque) fail("Cheque not found.");
+  if (cheque.status !== "pending") fail("Only a pending cheque can be edited; cancel it instead.");
+  if (input.amount !== undefined) { assertPositive(input.amount, "Cheque amount"); cheque.amount = round2(input.amount); }
+  if (input.cheque_no) cheque.cheque_no = input.cheque_no;
+  if (input.bank) cheque.bank = input.bank;
+  if (input.branch !== undefined) cheque.branch = input.branch ?? null;
+  if (input.cheque_date) { assertDate(input.cheque_date, "Cheque date"); cheque.cheque_date = input.cheque_date; }
+  if (input.due_date) { assertDate(input.due_date, "Due date"); cheque.due_date = input.due_date; }
+  if (input.remarks !== undefined) cheque.remarks = input.remarks?.trim() || null;
+  audit(db, user, "update", "cheque", id, `Cheque ${cheque.cheque_no} edited`);
+  return cheque;
+}
+
+export function deleteCheque(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "cheques", "cancel");
+  const cheque = db.cheques.find((c) => c.id === id);
+  if (!cheque) fail("Cheque not found.");
+  if (cheque.status !== "pending") fail("Only a pending cheque can be deleted; cancel it instead.");
+  db.payment_allocations = db.payment_allocations.filter((a) => a.cheque_id !== id);
+  db.cheque_events = db.cheque_events.filter((e) => e.cheque_id !== id);
+  db.cheques = db.cheques.filter((c) => c.id !== id);
+  audit(db, user, "cancel", "cheque", id, `Cheque ${cheque.cheque_no} deleted`);
+  return { id };
+}
+
+export function editExpense(db: Db, user: SessionUser, id: string, input: ExpenseInput): Expense {
+  assertCan(user, "cashbank", "edit");
+  const old = db.expenses.find((e) => e.id === id);
+  if (!old) fail("Expense not found.");
+  if (old.status === "cancelled") fail("A cancelled expense cannot be edited.");
+  cancelExpense(db, user, id, "Edited");
+  return addExpense(db, user, input);
+}
+
+export function deleteSalary(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "employees", "cancel");
+  const salary = db.salaries.find((s) => s.id === id);
+  if (!salary) fail("Salary not found.");
+  if (salary.status === "paid") fail("A paid salary cannot be deleted.");
+  const reversalDate = reversalDateFor(monthEnd(salary.month));
+  assertPeriodOpen(db, reversalDate);
+  if (salary.voucher_id) {
+    const v = db.vouchers.find((x) => x.id === salary.voucher_id);
+    if (v && !v.reversed_by) reverseVoucher(db, user, v, reversalDate, `Delete salary ${salary.month}`);
+  }
+  let restore = salary.advance_recovery;
+  for (const adv of db.employee_advances.filter((a) => a.employee_id === salary.employee_id).slice().reverse()) {
+    if (restore <= 0) break;
+    const take = Math.min(adv.recovered, restore);
+    adv.recovered = round2(adv.recovered - take);
+    adv.status = "open";
+    restore = round2(restore - take);
+  }
+  db.salaries = db.salaries.filter((s) => s.id !== id);
+  audit(db, user, "cancel", "salary", id, `Salary ${salary.month} deleted`);
+  return { id };
+}
+
+export function deleteAdvance(db: Db, user: SessionUser, id: string): { id: string } {
+  assertCan(user, "employees", "cancel");
+  const adv = db.employee_advances.find((a) => a.id === id);
+  if (!adv) fail("Advance not found.");
+  if (adv.recovered > 0) fail("This advance is partly recovered in salary; it cannot be deleted.");
+  const voucher = db.vouchers.find((v) => v.source_type === "employee_advance" && v.source_id === id && v.status === "posted");
+  if (voucher && !voucher.reversed_by) {
+    const reversalDate = reversalDateFor(adv.date);
+    assertPeriodOpen(db, reversalDate);
+    reverseVoucher(db, user, voucher, reversalDate, "Delete employee advance");
+  }
+  db.employee_advances = db.employee_advances.filter((a) => a.id !== id);
+  audit(db, user, "cancel", "employee_advance", id, "Advance deleted — cash/bank restored");
+  return { id };
+}
+
+export function editAdvance(db: Db, user: SessionUser, id: string, input: Parameters<typeof addAdvance>[2]) {
+  assertCan(user, "employees", "edit");
+  deleteAdvance(db, user, id);
+  return addAdvance(db, user, input);
+}
+
+export function deleteDayClosing(db: Db, user: SessionUser, date: string): { date: string } {
+  assertCan(user, "cashbank", "cancel");
+  if (!db.day_closings.some((d) => d.date === date)) fail("Day closing not found.");
+  db.day_closings = db.day_closings.filter((d) => d.date !== date);
+  audit(db, user, "cancel", "day_closing", date, `Day closing ${date} deleted`);
+  return { date };
+}
+
+export function deleteRole(db: Db, user: SessionUser, id: string): { id: string } {
+  if (user.role.key !== "admin") fail("Only Admin can delete roles.");
+  const role = db.roles.find((r) => r.id === id);
+  if (!role) fail("Role not found.");
+  if (role.is_system) fail("System roles cannot be deleted.");
+  if (db.users.some((u) => u.role_id === id)) fail("Users still have this role; change their role first.");
+  db.roles = db.roles.filter((r) => r.id !== id);
+  audit(db, user, "cancel", "role", id, `Role ${role.name} deleted`);
+  return { id };
+}
+
+export function deleteUser(db: Db, user: SessionUser, id: string): { id: string } {
+  if (user.role.key !== "admin") fail("Only Admin can delete users.");
+  if (id === user.id) fail("You cannot delete your own user.");
+  const profile = db.users.find((u) => u.id === id);
+  if (!profile) fail("User not found.");
+  profile.active = false;
+  const demo = db.demo_users.find((u) => u.id === id);
+  if (demo) demo.active = false;
+  db.sessions = db.sessions.filter((s) => s.user_id !== id);
+  audit(db, user, "cancel", "user", id, `User ${profile.email} deactivated`);
+  return { id };
+}
+
+export function editChatMessage(db: Db, user: SessionUser, id: string, text: string): { id: string } {
+  const msg = db.chat_messages.find((m) => m.id === id && m.user_id === user.id && m.role === "user");
+  if (!msg) fail("Message not found.");
+  if (!text?.trim()) fail("Message text is required.");
+  msg.text = text.trim();
+  return { id };
+}
+
+export function deleteChatMessage(db: Db, user: SessionUser, id: string): { id: string } {
+  const msg = db.chat_messages.find((m) => m.id === id && m.user_id === user.id);
+  if (!msg) fail("Message not found.");
+  db.chat_messages = db.chat_messages.filter((m) => m.id !== id);
+  return { id };
+}
+
+const CASH_ENTRY_SOURCES = ["receipt", "payment", "transfer", "manual", "expense", "employee_advance", "commission"];
+
+export function deleteCashEntry(db: Db, user: SessionUser, voucherId: string, reason: string): Voucher {
+  assertCan(user, "cashbank", "cancel");
+  const voucher = db.vouchers.find((v) => v.id === voucherId);
+  if (!voucher) fail("Entry not found.");
+  if (voucher.status === "cancelled" || voucher.reversed_by) fail("This entry is already deleted.");
+  if (!CASH_ENTRY_SOURCES.includes(voucher.source_type))
+    fail("This entry belongs to another module; delete it from there so stock/ledger reverse correctly.");
+  if (voucher.source_type === "expense") {
+    const expense = db.expenses.find((e) => e.id === voucher.source_id);
+    if (expense && expense.status !== "cancelled") cancelExpense(db, user, expense.id, reason || "Deleted");
+    return voucher;
+  }
+  if (voucher.source_type === "employee_advance") {
+    deleteAdvance(db, user, voucher.source_id);
+    return voucher;
+  }
+  const reversalDate = reversalDateFor(voucher.date);
+  assertPeriodOpen(db, reversalDate);
+  // Original stays posted + reversal posted = net zero (ledger convention);
+  // marking cancelled would double-count the reversal in balances.
+  if (!voucher.reversed_by) reverseVoucher(db, user, voucher, reversalDate, `Delete entry: ${reason || "Deleted by user"}`);
+  db.payment_allocations = db.payment_allocations.filter((a) => a.voucher_id !== voucherId);
+  audit(db, user, "cancel", "voucher", voucherId, `Entry ${voucher.number} deleted — effects reversed`);
+  return voucher;
+}
+
+export function editCashEntry(
+  db: Db, user: SessionUser, voucherId: string,
+  input: { amount: number; date: string; narration?: string },
+): Voucher {
+  assertCan(user, "cashbank", "edit");
+  assertDate(input.date, "Entry date");
+  assertPeriodOpen(db, input.date);
+  assertPositive(input.amount, "Amount");
+  const old = db.vouchers.find((v) => v.id === voucherId);
+  if (!old) fail("Entry not found.");
+  if (old.status === "cancelled" || old.reversed_by) fail("A deleted entry cannot be edited.");
+  if (!CASH_ENTRY_SOURCES.includes(old.source_type))
+    fail("This entry belongs to another module; edit it from there so stock/ledger reverse correctly.");
+  const oldLines = db.gl_lines.filter((l) => l.voucher_id === voucherId);
+  if (oldLines.length !== 2) fail("Use the Ledger journal editor for multi-line vouchers.");
+  const amount = round2(input.amount);
+  const lines = oldLines.map((l) => ({
+    account_id: l.account_id, party_id: l.party_id ?? null,
+    debit: l.debit > 0 ? amount : 0, credit: l.credit > 0 ? amount : 0,
+    narration: input.narration?.trim() || l.narration,
+  }));
+  const allocations = db.payment_allocations.filter((a) => a.voucher_id === voucherId);
+  deleteCashEntry(db, user, voucherId, "Edited");
+  const voucher = postVoucher(db, user, {
+    type: old.type, date: input.date, source_type: old.source_type,
+    source_id: old.source_id, narration: input.narration?.trim() || old.narration,
+    lines, salesman_id: old.salesman_id ?? null,
+  });
+  // Re-apply allocations capped at the new amount.
+  let remaining = amount;
+  for (const a of allocations) {
+    if (remaining <= 0) break;
+    const take = Math.min(a.amount, remaining);
+    db.payment_allocations.push({ ...a, id: newId(), voucher_id: voucher.id, amount: round2(take) });
+    remaining = round2(remaining - take);
+  }
+  if (old.source_type === "expense") {
+    const expense = db.expenses.find((e) => e.id === old.source_id);
+    if (expense) { expense.status = "posted"; expense.cancel_reason = null; expense.voucher_id = voucher.id; expense.amount = amount; expense.date = input.date; }
+  }
+  audit(db, user, "update", "voucher", voucher.id, `Entry edited: ${old.number} → ${voucher.number} (${amount.toFixed(2)})`);
+  return voucher;
+}
+
+export function deleteStockEntry(db: Db, user: SessionUser, docId: string): { id: string } {
+  assertCan(user, "stock", "cancel");
+  const movements = db.stock_movements.filter(
+    (m) => m.doc_id === docId && (m.doc_type === "opening" || m.doc_type === "adjustment"),
+  );
+  if (!movements.length) fail("Stock entry not found.");
+  if (db.stock_movements.some((m) => m.doc_id === docId && m.doc_type === "reversal"))
+    fail("This stock entry is already deleted.");
+  const docDate = movements[0].date;
+  const reversalDate = reversalDateFor(docDate);
+  assertPeriodOpen(db, reversalDate);
+  for (const m of movements) {
+    addMovement(db, user, {
+      product_id: m.product_id, date: reversalDate, doc_type: "reversal",
+      doc_id: docId, doc_number: m.doc_number,
+      qty_in: m.qty_out, qty_out: m.qty_in,
+      unit_cost: m.unit_cost, reason: "Delete stock entry",
+      flow_id: m.flow_id ?? null, batch_id: m.batch_id ?? null,
+    } as never);
+  }
+  const voucher = db.vouchers.find(
+    (v) => (v.id === docId || v.source_id === docId) &&
+      (v.source_type === "opening_stock" || v.source_type === "adjustment") && !v.reversed_by,
+  );
+  if (voucher) reverseVoucher(db, user, voucher, reversalDate, "Delete stock entry");
+  for (const pid of new Set(movements.map((m) => m.product_id))) replayAndSync(db, user, pid, reversalDate);
+  audit(db, user, "cancel", "stock_entry", docId, "Stock entry deleted — stock and ledger reversed");
+  return { id: docId };
+}

@@ -268,6 +268,23 @@ export interface Store {
   markAlertRead(user: SessionUser, alertId: string): Promise<Alert>;
   snoozeAlert(user: SessionUser, alertId: string, until: string): Promise<Alert>;
   askChat(user: SessionUser, question: string): Promise<ChatAnswer>;
+  deleteMaster(user: SessionUser, table: string, id: string): Promise<{ id: string }>;
+  saveFollowUp(user: SessionUser, input: Parameters<typeof doc.saveFollowUp>[2]): Promise<FollowUp>;
+  deleteFollowUp(user: SessionUser, id: string): Promise<{ id: string }>;
+  updateCheque(user: SessionUser, id: string, input: Partial<ChequeInput>): Promise<Cheque>;
+  deleteCheque(user: SessionUser, id: string): Promise<{ id: string }>;
+  editExpense(user: SessionUser, id: string, input: ExpenseInput): Promise<Expense>;
+  deleteSalary(user: SessionUser, id: string): Promise<{ id: string }>;
+  editAdvance(user: SessionUser, id: string, input: Parameters<typeof doc.addAdvance>[2]): Promise<Db["employee_advances"][number]>;
+  deleteAdvance(user: SessionUser, id: string): Promise<{ id: string }>;
+  deleteDayClosing(user: SessionUser, date: string): Promise<{ date: string }>;
+  deleteRole(user: SessionUser, id: string): Promise<{ id: string }>;
+  deleteUser(user: SessionUser, id: string): Promise<{ id: string }>;
+  editChatMessage(user: SessionUser, id: string, text: string): Promise<{ id: string }>;
+  deleteChatMessage(user: SessionUser, id: string): Promise<{ id: string }>;
+  deleteCashEntry(user: SessionUser, voucherId: string, reason: string): Promise<Voucher>;
+  editCashEntry(user: SessionUser, voucherId: string, input: { amount: number; date: string; narration?: string }): Promise<Voucher>;
+  deleteStockEntry(user: SessionUser, docId: string): Promise<{ id: string }>;
 }
 
 export function getStore(): Store {
@@ -831,6 +848,23 @@ abstract class BaseStore implements Store {
       return answer;
     });
   }
+  deleteMaster(user: SessionUser, table: string, id: string) { return this.mutate((db) => doc.deleteMaster(db, user, table, id)); }
+  saveFollowUp(user: SessionUser, input: Parameters<typeof doc.saveFollowUp>[2]) { return this.mutate((db) => doc.saveFollowUp(db, user, input)); }
+  deleteFollowUp(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteFollowUp(db, user, id)); }
+  updateCheque(user: SessionUser, id: string, input: Partial<ChequeInput>) { return this.mutate((db) => doc.updateCheque(db, user, id, input)); }
+  deleteCheque(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteCheque(db, user, id)); }
+  editExpense(user: SessionUser, id: string, input: ExpenseInput) { return this.mutate((db) => doc.editExpense(db, user, id, input)); }
+  deleteSalary(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteSalary(db, user, id)); }
+  editAdvance(user: SessionUser, id: string, input: Parameters<typeof doc.addAdvance>[2]) { return this.mutate((db) => doc.editAdvance(db, user, id, input)); }
+  deleteAdvance(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteAdvance(db, user, id)); }
+  deleteDayClosing(user: SessionUser, date: string) { return this.mutate((db) => doc.deleteDayClosing(db, user, date)); }
+  deleteRole(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteRole(db, user, id)); }
+  deleteUser(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteUser(db, user, id)); }
+  editChatMessage(user: SessionUser, id: string, text: string) { return this.mutate((db) => doc.editChatMessage(db, user, id, text)); }
+  deleteChatMessage(user: SessionUser, id: string) { return this.mutate((db) => doc.deleteChatMessage(db, user, id)); }
+  deleteCashEntry(user: SessionUser, voucherId: string, reason: string) { return this.mutate((db) => doc.deleteCashEntry(db, user, voucherId, reason)); }
+  editCashEntry(user: SessionUser, voucherId: string, input: { amount: number; date: string; narration?: string }) { return this.mutate((db) => doc.editCashEntry(db, user, voucherId, input)); }
+  deleteStockEntry(user: SessionUser, docId: string) { return this.mutate((db) => doc.deleteStockEntry(db, user, docId)); }
 }
 
 // ---------------------------------------------------------------------------
@@ -933,10 +967,20 @@ async function fetchTable(sb: SupabaseClient, table: string, orderBy?: string): 
   // whole 38-table snapshot (which would make every render retry it).
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    let q = sb.from(table).select("*");
-    if (orderBy) q = q.order(orderBy, { ascending: true });
-    const { data, error } = await q;
-    if (!error) return ((data ?? []) as Record<string, unknown>[]).map(numifyRow);
+    // Paginate: PostgREST caps a single select at 1000 rows, which would
+    // silently truncate gl_lines/stock_movements and corrupt every figure.
+    const all: Record<string, unknown>[] = [];
+    let error: { message: string } | null = null;
+    for (let from = 0; ; from += 1000) {
+      let q = sb.from(table).select("*");
+      if (orderBy) q = q.order(orderBy, { ascending: true });
+      const res = await q.range(from, from + 999);
+      if (res.error) { error = res.error; break; }
+      const rows = (res.data ?? []) as Record<string, unknown>[];
+      all.push(...rows);
+      if (rows.length < 1000) break;
+    }
+    if (!error) return all.map(numifyRow);
     lastError = new Error(`${table}: ${error.message}`);
     if (attempt < 2)
       await new Promise((res) => setTimeout(res, 100 + Math.random() * 250));
@@ -1531,6 +1575,23 @@ class SupabaseStore extends BaseStore {
       return a;
     });
   }
+  override async deleteMaster(user: SessionUser, table: string, id: string) { await callRpc("delete_master", { table, id, actor_id: user.id }); return { id }; }
+  override saveFollowUp(user: SessionUser, input: Parameters<typeof doc.saveFollowUp>[2]) { return this.rpcEntity("save_follow_up", user, { ...input }, (db, r) => { const f = db.follow_ups.find((x) => x.id === (r.id ?? input.id)); if (!f) throw new DomainError("Follow-up not found after save."); return f; }); }
+  override async deleteFollowUp(user: SessionUser, id: string) { await callRpc("delete_master", { table: "follow_ups", id, actor_id: user.id }); return { id }; }
+  override updateCheque(user: SessionUser, id: string, input: Partial<ChequeInput>) { return this.rpcEntity("update_cheque", user, { id, ...input }, (db) => { const c = db.cheques.find((x) => x.id === id); if (!c) throw new DomainError("Cheque not found."); return c; }); }
+  override async deleteCheque(user: SessionUser, id: string) { await callRpc("delete_master", { table: "cheques", id, actor_id: user.id }); return { id }; }
+  override editExpense(user: SessionUser, id: string, input: ExpenseInput) { return this.rpcEntity("edit_expense", user, { id, ...input }, (db, r) => { const e = db.expenses.find((x) => x.id === r.id); if (!e) throw new DomainError("Expense not found after edit."); return e; }); }
+  override async deleteSalary(user: SessionUser, id: string) { await callRpc("delete_salary", { id, actor_id: user.id }); return { id }; }
+  override editAdvance(user: SessionUser, id: string, input: Parameters<typeof doc.addAdvance>[2]) { return this.rpcEntity("edit_advance", user, { id, ...input }, (db, r) => { const a = db.employee_advances.find((x) => x.id === r.id); if (!a) throw new DomainError("Advance not found after edit."); return a; }); }
+  override async deleteAdvance(user: SessionUser, id: string) { await callRpc("delete_advance", { id, actor_id: user.id }); return { id }; }
+  override async deleteDayClosing(user: SessionUser, date: string) { await callRpc("delete_master", { table: "day_closings", id: date, actor_id: user.id }); return { date }; }
+  override async deleteRole(user: SessionUser, id: string) { await callRpc("delete_master", { table: "roles", id, actor_id: user.id }); return { id }; }
+  override async deleteUser(user: SessionUser, id: string) { await callRpc("delete_master", { table: "profiles", id, actor_id: user.id }); return { id }; }
+  override async editChatMessage(user: SessionUser, id: string, text: string) { await callRpc("edit_chat_message", { id, text, actor_id: user.id }); return { id }; }
+  override async deleteChatMessage(user: SessionUser, id: string) { await callRpc("delete_master", { table: "chat_messages", id, actor_id: user.id }); return { id }; }
+  override deleteCashEntry(user: SessionUser, voucherId: string, reason: string) { return this.rpcEntity("delete_cash_entry", user, { voucher_id: voucherId, reason }, (db) => { const v = db.vouchers.find((x) => x.id === voucherId); if (!v) throw new DomainError("Entry not found."); return v; }); }
+  override editCashEntry(user: SessionUser, voucherId: string, input: { amount: number; date: string; narration?: string }) { return this.rpcEntity("edit_cash_entry", user, { voucher_id: voucherId, ...input }, (db, r) => { const v = db.vouchers.find((x) => x.id === r.id); if (!v) throw new DomainError("Entry not found after edit."); return v; }); }
+  override async deleteStockEntry(user: SessionUser, docId: string) { await callRpc("delete_stock_entry", { doc_id: docId, actor_id: user.id }); return { id: docId }; }
   override async askChat(user: SessionUser, question: string): Promise<ChatAnswer> {
     const db = await this.loadDb();
     const answer = answerQuestion(db, user, question);
