@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { cancelVoucherAction, createJournalAction, saveAccountAction } from "@/app/actions/ledger";
+import { deleteMasterAction } from "@/app/actions/editdelete";
 import { togglePeriodLockAction, yearEndClosingAction } from "@/app/actions/settings";
 import { EmptyState, PrintShell, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
@@ -84,8 +85,10 @@ export default function LedgerClient(props: {
 
   /* ---------- Chart of Accounts ---------- */
   const [accOpen, setAccOpen] = useState(false);
+  const [deleteAccTarget, setDeleteAccTarget] = useState<Rec | null>(null);
   const [accForm, setAccForm] = useState<Rec>({ id: "", code: "", name: "", type: "expense", group_name: "", active: true });
   const submitAccount = async () => {
+    if (busy) return;
     setBusy(true); setError(null);
     const res = (await saveAccountAction({
       id: s(accForm.id) || undefined,
@@ -102,6 +105,8 @@ export default function LedgerClient(props: {
 
   /* ---------- Journal voucher ---------- */
   const [jvOpen, setJvOpen] = useState(false);
+  const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
+  const [editingVoucherNumber, setEditingVoucherNumber] = useState("");
   const [jv, setJv] = useState({ date: todayISO(), type: "journal", narration: "" });
   const [jvLines, setJvLines] = useState<{ account_id: string; party_id: string; debit: string; credit: string; narration: string }[]>([
     { account_id: "", party_id: "", debit: "", credit: "", narration: "" },
@@ -113,9 +118,56 @@ export default function LedgerClient(props: {
   }), [jvLines]);
   const jvBalanced = jvTotals.debit > 0 && jvTotals.debit === jvTotals.credit;
 
+  const openNewJV = () => {
+    setEditingVoucherId(null);
+    setEditingVoucherNumber("");
+    setJv({ date: todayISO(), type: "journal", narration: "" });
+    setJvLines([
+      { account_id: "", party_id: "", debit: "", credit: "", narration: "" },
+      { account_id: "", party_id: "", debit: "", credit: "", narration: "" },
+    ]);
+    setError(null);
+    setJvOpen(true);
+  };
+
+  // Edit a manual voucher: prefill lines/date/narration; saving cancels the
+  // old voucher (reversal posted) and posts the edited one.
+  const startEditVoucher = (voucher: Rec, lines: Rec[]) => {
+    setEditingVoucherId(s(voucher.id));
+    setEditingVoucherNumber(s(voucher.number));
+    setJv({
+      date: s(voucher.date) || todayISO(),
+      type: MANUAL_TYPES.includes(s(voucher.type)) ? s(voucher.type) : "journal",
+      narration: s(voucher.narration),
+    });
+    const mapped = lines.map((l) => ({
+      account_id: s(l.account_id),
+      party_id: s(l.party_id),
+      debit: n(l.debit) ? String(n(l.debit)) : "",
+      credit: n(l.credit) ? String(n(l.credit)) : "",
+      narration: s(l.narration),
+    }));
+    while (mapped.length < 2) mapped.push({ account_id: "", party_id: "", debit: "", credit: "", narration: "" });
+    setJvLines(mapped);
+    setError(null);
+    setJvOpen(true);
+  };
+
   const submitJV = async () => {
+    if (busy) return;
     if (!jvBalanced) { setError("Voucher is not balanced: total debit must equal total credit."); return; }
     setBusy(true); setError(null);
+    if (editingVoucherId) {
+      const cancelRes = (await cancelVoucherAction(editingVoucherId, "Edited")) as unknown as ActionResult;
+      if (!cancelRes.ok) {
+        setBusy(false);
+        setError(errText(cancelRes, "Could not cancel the old voucher, so nothing was changed."));
+        return;
+      }
+      // Old voucher is gone from here on; a failed repost must be retried
+      // as a fresh post, not another cancel.
+      setEditingVoucherId(null);
+    }
     const res = (await createJournalAction({
       date: jv.date,
       type: jv.type,
@@ -131,8 +183,17 @@ export default function LedgerClient(props: {
         })),
     })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { toast("Voucher posted."); setJvOpen(false); router.refresh(); }
-    else setError(errText(res, "Could not post the voucher."));
+    if (res.ok) {
+      toast(editingVoucherNumber ? `Voucher ${editingVoucherNumber} edited — old reversed, new posted.` : "Voucher posted.");
+      setEditingVoucherNumber("");
+      setJvOpen(false);
+      router.refresh();
+    } else {
+      setError(errText(res, editingVoucherNumber
+        ? "The old voucher was cancelled but the edited voucher could not be posted. Fix the error and press Post Voucher again — do not close this form."
+        : "Could not post the voucher."));
+      router.refresh();
+    }
   };
 
   const [cancelTarget, setCancelTarget] = useState<Rec | null>(null);
@@ -193,9 +254,12 @@ export default function LedgerClient(props: {
       </div>
       <div className="modal-foot">
         <Link className="btn" href={`/ledger/voucher/${s(props.voucherDetail.voucher.id)}/print`}>Print Voucher</Link>
-        {sourceLink(props.voucherDetail.voucher) && <Link className="btn" href={sourceLink(props.voucherDetail.voucher)!}>Open Source Document</Link>}
+        {sourceLink(props.voucherDetail.voucher) && <Link className="btn" href={sourceLink(props.voucherDetail.voucher)!}>Edit / Delete in Source Module</Link>}
+        {props.canEdit && s(props.voucherDetail.voucher.source_type) === "manual" && s(props.voucherDetail.voucher.status) !== "cancelled" && (
+          <button type="button" className="btn" disabled={busy} onClick={() => { closeDetail(); startEditVoucher(props.voucherDetail!.voucher, props.voucherDetail!.lines); }}>Edit</button>
+        )}
         {props.canCancel && s(props.voucherDetail.voucher.source_type) === "manual" && s(props.voucherDetail.voucher.status) !== "cancelled" && (
-          <button type="button" className="btn btn-danger" onClick={() => setCancelTarget(props.voucherDetail!.voucher)}>Cancel Voucher</button>
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => setCancelTarget(props.voucherDetail!.voucher)}>Delete</button>
         )}
         <button type="button" className="btn btn-primary" onClick={closeDetail}>Close</button>
       </div>
@@ -205,23 +269,77 @@ export default function LedgerClient(props: {
   const cancelDialog = (
     <ConfirmDialog
       open={Boolean(cancelTarget)}
-      title="Cancel Voucher"
-      message={`Cancel voucher ${s(cancelTarget?.number)}? A reversing voucher will be posted.`}
-      confirmLabel="Cancel Voucher"
+      title="Delete Voucher"
+      message={`Delete voucher ${s(cancelTarget?.number)}? A reversing voucher will be posted and balances restored.`}
+      confirmLabel="Delete Voucher"
       requireReason
       reason={cancelReason}
       onReasonChange={setCancelReason}
       busy={busy}
       onCancel={() => { setCancelTarget(null); setCancelReason(""); }}
       onConfirm={async () => {
-        if (!cancelTarget) return;
+        if (!cancelTarget || busy) return;
         setBusy(true);
         const res = (await cancelVoucherAction(s(cancelTarget.id), cancelReason.trim())) as unknown as ActionResult;
         setBusy(false);
-        if (res.ok) { toast("Voucher cancelled."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
-        else setError(errText(res, "Could not cancel the voucher."));
+        if (res.ok) { toast("Voucher deleted — effects reversed."); setCancelTarget(null); setCancelReason(""); router.refresh(); }
+        else setError(errText(res, "Could not delete the voucher."));
       }}
     />
+  );
+
+  const jvModal = (
+    <Modal open={jvOpen} onClose={() => setJvOpen(false)} title={editingVoucherNumber ? `Edit Voucher ${editingVoucherNumber}` : "New Journal Voucher"} size="wide">
+      {error && <div className="error">{error}</div>}
+      {editingVoucherId && <p className="note">Saving reverses voucher {editingVoucherNumber} and posts the edited voucher with these lines, date and narration.</p>}
+      <div className="form-grid">
+        <FormField label="Date" required><input type="date" value={jv.date} onChange={(e) => setJv({ ...jv, date: e.target.value })} /></FormField>
+        <FormField label="Voucher Type" required>
+          <select value={jv.type} onChange={(e) => setJv({ ...jv, type: e.target.value })}>
+            {MANUAL_TYPES.map((t) => <option key={t} value={t}>{VOUCHER_TYPES[t]}</option>)}
+          </select>
+        </FormField>
+        <FormField label="Narration"><input value={jv.narration} onChange={(e) => setJv({ ...jv, narration: e.target.value })} /></FormField>
+      </div>
+      <div className="line-editor">
+        <table>
+          <thead><tr><th style={{ minWidth: 200 }}>Account</th><th>Party (optional)</th><th>Debit</th><th>Credit</th><th>Line Narration</th><th></th></tr></thead>
+          <tbody>
+            {jvLines.map((l, i) => (
+              <tr key={i}>
+                <td>
+                  <select value={l.account_id} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, account_id: e.target.value } : x)))}>
+                    <option value="">Select account</option>
+                    {accountOptions.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                  </select>
+                </td>
+                <td>
+                  <select value={l.party_id} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, party_id: e.target.value } : x)))}>
+                    <option value="">—</option>
+                    {props.parties.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
+                  </select>
+                </td>
+                <td><input type="number" min="0" step="0.01" value={l.debit} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, debit: e.target.value, credit: e.target.value ? "" : x.credit } : x)))} /></td>
+                <td><input type="number" min="0" step="0.01" value={l.credit} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, credit: e.target.value, debit: e.target.value ? "" : x.debit } : x)))} /></td>
+                <td><input value={l.narration} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, narration: e.target.value } : x)))} /></td>
+                <td><button type="button" className="btn btn-small" onClick={() => setJvLines(jvLines.length > 2 ? jvLines.filter((_, xi) => xi !== i) : jvLines)}>Remove</button></td>
+              </tr>
+            ))}
+            <tr className="total-row">
+              <td colSpan={2}>Total {jvBalanced ? <span className="pos">✓ Balanced</span> : <span className="neg">✗ Difference {fmtMoney(Math.abs(jvTotals.debit - jvTotals.credit))}</span>}</td>
+              <td className="num">{fmtMoney(jvTotals.debit)}</td>
+              <td className="num">{fmtMoney(jvTotals.credit)}</td>
+              <td colSpan={2}></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="btn btn-small" style={{ marginTop: 8 }} onClick={() => setJvLines([...jvLines, { account_id: "", party_id: "", debit: "", credit: "", narration: "" }])}>+ Add Line</button>
+      <div className="modal-foot">
+        <button type="button" className="btn" disabled={busy} onClick={() => setJvOpen(false)}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy || !jvBalanced} onClick={submitJV}>{busy ? "Posting…" : editingVoucherId ? "Save Changes" : "Post Voucher"}</button>
+      </div>
+    </Modal>
   );
 
   const dateFilter = (
@@ -237,6 +355,22 @@ export default function LedgerClient(props: {
     { key: "debit", label: "Debit", numeric: true, value: (r) => n(r.debit), render: (r) => (n(r.debit) ? fmtMoney(r.debit as number) : "—") },
     { key: "credit", label: "Credit", numeric: true, value: (r) => n(r.credit), render: (r) => (n(r.credit) ? fmtMoney(r.credit as number) : "—") },
     { key: "bal", label: "Balance", numeric: true, value: (r) => n(r.balance ?? r.running_balance), render: (r) => fmtMoney(n(r.balance ?? r.running_balance)) },
+    {
+      key: "actions", label: "Actions", sortable: false,
+      render: (r) => {
+        const voucherId = s(r.voucher_id);
+        if (!voucherId) return null;
+        const manual = s(r.source_type) === "manual" || !s(r.source_type);
+        const link = manual ? `/ledger?tab=vouchers&view=${voucherId}&from=${props.from}&to=${props.to}` : sourceLink(r) ?? `/ledger?tab=vouchers&view=${voucherId}&from=${props.from}&to=${props.to}`;
+        return (
+          <span className="row-actions">
+            <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${voucherId}&from=${props.from}&to=${props.to}`}>View</Link>
+            <Link className="btn btn-small" href={link} title={manual ? "Open the voucher, then Edit its lines" : "Edit in its source module"}>Edit</Link>
+            <Link className="btn btn-small" href={link} title={manual ? "Open the voucher, then Delete it" : "Delete in its source module"}>Delete</Link>
+          </span>
+        );
+      },
+    },
   ];
 
   const targetPicker = (tab: string) => (
@@ -268,13 +402,25 @@ export default function LedgerClient(props: {
       { key: "status", label: "Status", value: (r) => s(r.status), render: (r) => <StatusBadge status={s(r.status)} /> },
       {
         key: "actions", label: "Actions", sortable: false,
-        render: (r) => (
-          <span className="row-actions">
-            <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${s(r.id)}&from=${props.from}&to=${props.to}`}>View</Link>
-            <Link className="btn btn-small" href={`/ledger/voucher/${s(r.id)}/print`}>Print</Link>
-            {props.canCancel && s(r.source_type) === "manual" && s(r.status) !== "cancelled" && <button type="button" className="btn btn-small" onClick={() => setCancelTarget(r)}>Cancel</button>}
-          </span>
-        ),
+        render: (r) => {
+          const manual = s(r.source_type) === "manual" || !s(r.source_type);
+          const cancelled = s(r.status) === "cancelled";
+          const link = sourceLink(r);
+          return (
+            <span className="row-actions">
+              <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${s(r.id)}&from=${props.from}&to=${props.to}`}>View</Link>
+              <Link className="btn btn-small" href={`/ledger/voucher/${s(r.id)}/print`}>Print</Link>
+              {!cancelled && manual && props.canEdit && (
+                <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${s(r.id)}&from=${props.from}&to=${props.to}`} title="Open the voucher, then Edit its lines">Edit</Link>
+              )}
+              {!cancelled && manual && props.canCancel && (
+                <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setCancelReason(""); setCancelTarget(r); }}>Delete</button>
+              )}
+              {!cancelled && !manual && link && <Link className="btn btn-small" href={link} title="Edit in its source module">Edit</Link>}
+              {!cancelled && !manual && link && <Link className="btn btn-small" href={link} title="Delete in its source module">Delete</Link>}
+            </span>
+          );
+        },
       },
     ];
     return (
@@ -289,63 +435,14 @@ export default function LedgerClient(props: {
                 <option value="">All types</option>
                 {Object.entries(VOUCHER_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </NavSelect>
-              {props.canAdd && <button type="button" className="btn btn-primary" onClick={() => setJvOpen(true)}>+ New Journal Voucher</button>}
+              {props.canAdd && <button type="button" className="btn btn-primary" onClick={openNewJV}>+ New Journal Voucher</button>}
             </div>
           </div>
-          <p className="note">System vouchers (from sales, purchases, payments) are read-only — change them from their source document. Manual vouchers can be cancelled here.</p>
+          <p className="note">Manual vouchers can be edited (lines, date, narration) and deleted here. System vouchers (from sales, purchases, payments) link to their source document for Edit/Delete so stock and ledger reverse correctly.</p>
           <DataTable rows={props.vouchers} columns={cols} exportName="vouchers" canExport={props.canExport} emptyText="No vouchers in this period." />
         </div>
 
-        <Modal open={jvOpen} onClose={() => setJvOpen(false)} title="New Journal Voucher" size="wide">
-          {error && <div className="error">{error}</div>}
-          <div className="form-grid">
-            <FormField label="Date" required><input type="date" value={jv.date} onChange={(e) => setJv({ ...jv, date: e.target.value })} /></FormField>
-            <FormField label="Voucher Type" required>
-              <select value={jv.type} onChange={(e) => setJv({ ...jv, type: e.target.value })}>
-                {MANUAL_TYPES.map((t) => <option key={t} value={t}>{VOUCHER_TYPES[t]}</option>)}
-              </select>
-            </FormField>
-            <FormField label="Narration"><input value={jv.narration} onChange={(e) => setJv({ ...jv, narration: e.target.value })} /></FormField>
-          </div>
-          <div className="line-editor">
-            <table>
-              <thead><tr><th style={{ minWidth: 200 }}>Account</th><th>Party (optional)</th><th>Debit</th><th>Credit</th><th>Line Narration</th><th></th></tr></thead>
-              <tbody>
-                {jvLines.map((l, i) => (
-                  <tr key={i}>
-                    <td>
-                      <select value={l.account_id} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, account_id: e.target.value } : x)))}>
-                        <option value="">Select account</option>
-                        {accountOptions.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
-                      </select>
-                    </td>
-                    <td>
-                      <select value={l.party_id} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, party_id: e.target.value } : x)))}>
-                        <option value="">—</option>
-                        {props.parties.map((p) => <option key={s(p.id)} value={s(p.id)}>{s(p.name)}</option>)}
-                      </select>
-                    </td>
-                    <td><input type="number" min="0" step="0.01" value={l.debit} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, debit: e.target.value, credit: e.target.value ? "" : x.credit } : x)))} /></td>
-                    <td><input type="number" min="0" step="0.01" value={l.credit} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, credit: e.target.value, debit: e.target.value ? "" : x.debit } : x)))} /></td>
-                    <td><input value={l.narration} onChange={(e) => setJvLines(jvLines.map((x, xi) => (xi === i ? { ...x, narration: e.target.value } : x)))} /></td>
-                    <td><button type="button" className="btn btn-small" onClick={() => setJvLines(jvLines.length > 2 ? jvLines.filter((_, xi) => xi !== i) : jvLines)}>Remove</button></td>
-                  </tr>
-                ))}
-                <tr className="total-row">
-                  <td colSpan={2}>Total {jvBalanced ? <span className="pos">✓ Balanced</span> : <span className="neg">✗ Difference {fmtMoney(Math.abs(jvTotals.debit - jvTotals.credit))}</span>}</td>
-                  <td className="num">{fmtMoney(jvTotals.debit)}</td>
-                  <td className="num">{fmtMoney(jvTotals.credit)}</td>
-                  <td colSpan={2}></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <button type="button" className="btn btn-small" style={{ marginTop: 8 }} onClick={() => setJvLines([...jvLines, { account_id: "", party_id: "", debit: "", credit: "", narration: "" }])}>+ Add Line</button>
-          <div className="modal-foot">
-            <button type="button" className="btn" onClick={() => setJvOpen(false)}>Cancel</button>
-            <button type="button" className="btn btn-primary" disabled={busy || !jvBalanced} onClick={submitJV}>{busy ? "Posting…" : "Post Voucher"}</button>
-          </div>
-        </Modal>
+        {jvModal}
         {voucherModal}
         {cancelDialog}
       </div>
@@ -690,9 +787,16 @@ export default function LedgerClient(props: {
     { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
     {
       key: "actions", label: "Actions", sortable: false,
-      render: (r) => props.canEdit && !r.is_system ? (
-        <button type="button" className="btn btn-small" onClick={() => { setAccForm({ id: s(r.id ?? r.account_id), code: s(r.code), name: s(r.name ?? r.account_name), type: s(r.type ?? r.account_type) || "expense", group_name: s(r.group_name), active: r.active !== false }); setAccOpen(true); }}>Edit</button>
-      ) : <span className="muted">{r.is_system ? "System" : ""}</span>,
+      render: (r) => r.is_system ? <span className="muted">System</span> : (
+        <span className="row-actions">
+          {props.canEdit && (
+            <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setAccForm({ id: s(r.id ?? r.account_id), code: s(r.code), name: s(r.name ?? r.account_name), type: s(r.type ?? r.account_type) || "expense", group_name: s(r.group_name), active: r.active !== false }); setAccOpen(true); }}>Edit</button>
+          )}
+          {props.canCancel && (
+            <button type="button" className="btn btn-small" disabled={busy} onClick={() => setDeleteAccTarget(r)}>Delete</button>
+          )}
+        </span>
+      ),
     },
   ];
   return (
@@ -739,12 +843,29 @@ export default function LedgerClient(props: {
         </div>
         <label className="check-row"><input type="checkbox" checked={accForm.active !== false} onChange={(e) => setAccForm({ ...accForm, active: e.target.checked })} /> Active</label>
         <div className="modal-foot">
-          <button type="button" className="btn" onClick={() => setAccOpen(false)}>Cancel</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => setAccOpen(false)}>Cancel</button>
           <button type="button" className="btn btn-primary" disabled={busy || !s(accForm.name).trim() || !s(accForm.code).trim()} onClick={submitAccount}>{busy ? "Saving…" : "Save Account"}</button>
         </div>
       </Modal>
+      {jvModal}
       {voucherModal}
       {cancelDialog}
+      <ConfirmDialog
+        open={Boolean(deleteAccTarget)}
+        title="Delete Account"
+        message={`Delete account ${s(deleteAccTarget?.code)} — ${s(deleteAccTarget?.name ?? deleteAccTarget?.account_name)}? Blocked if ledger entries, a bank account or expenses use it.`}
+        confirmLabel="Delete Account"
+        busy={busy}
+        onCancel={() => setDeleteAccTarget(null)}
+        onConfirm={async () => {
+          if (!deleteAccTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteMasterAction("accounts", s(deleteAccTarget.id ?? deleteAccTarget.account_id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Account deleted."); setDeleteAccTarget(null); router.refresh(); }
+          else setError(errText(res, "Could not delete the account."));
+        }}
+      />
     </div>
   );
 }

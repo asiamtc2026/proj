@@ -17,6 +17,7 @@ export default async function ChatPage() {
       </div>
       <ChatClient
         initial={history.map((m) => ({
+          id: m.id,
           role: m.role === "user" ? ("user" as const) : ("bot" as const),
           text: m.text,
         }))}

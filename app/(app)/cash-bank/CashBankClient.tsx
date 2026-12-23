@@ -5,13 +5,16 @@ import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   addExpenseAction, cancelExpenseAction, dayClosingAction, markClearedAction,
   paySupplierAction, receivePaymentAction, saveBankAccountAction, transferAction,
 } from "@/app/actions/cashbank";
 import { createChequeAction } from "@/app/actions/cheques";
-import { cancelVoucherAction } from "@/app/actions/ledger";
+import {
+  deleteCashEntryAction, deleteDayClosingAction, deleteMasterAction,
+  editCashEntryAction, editExpenseAction,
+} from "@/app/actions/editdelete";
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -25,6 +28,23 @@ import { errText, type ActionResult } from "@/components/contract";
 type Rec = Record<string, unknown>;
 const s = (v: unknown) => String(v ?? "");
 const n = (v: unknown) => Number(v ?? 0);
+
+// Voucher sources Cash/Bank owns: edited/deleted here via editdelete actions.
+const EDITABLE_SOURCES = ["receipt", "payment", "transfer", "manual", "expense", "employee_advance", "commission"];
+
+function sourceLink(r: Rec): string | null {
+  const st = s(r.source_type);
+  const sid = s(r.source_id);
+  if (st === "sale" || st === "sales") return sid ? `/sales?view=${sid}` : "/sales";
+  if (st === "sale_return") return "/sales?tab=returns";
+  if (st === "purchase") return sid ? `/purchases?view=${sid}` : "/purchases";
+  if (st === "purchase_return") return "/purchases?tab=returns";
+  if (st === "cheque_clear" || st === "cheque_bounce" || st === "cheque") return sid ? `/cheques?view=${sid}` : "/cheques";
+  if (st === "salary_generate" || st === "salary_pay") return "/employees?tab=salary";
+  if (st === "adjustment" || st === "opening_stock" || st === "cogs_adjustment") return "/stock";
+  if (st === "opening") return "/settings";
+  return null;
+}
 
 export default function CashBankClient(props: {
   tab: string;
@@ -66,10 +86,14 @@ export default function CashBankClient(props: {
   const [expenseOpen, setExpenseOpen] = useState(() => searchParams.get("action") === "expense" && props.canAdd);
   const [transferOpen, setTransferOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
-  const [cancelExpenseTarget, setCancelExpenseTarget] = useState<Rec | null>(null);
-  const [cancelBookTarget, setCancelBookTarget] = useState<Rec | null>(null);
-  const [cancelBookReason, setCancelBookReason] = useState("");
-  const [cancelExpenseReason, setCancelExpenseReason] = useState("");
+  const [editBankTarget, setEditBankTarget] = useState<Rec | null>(null);
+  const [deleteBankTarget, setDeleteBankTarget] = useState<Rec | null>(null);
+  const [editExpenseTarget, setEditExpenseTarget] = useState<Rec | null>(null);
+  const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<Rec | null>(null);
+  const [deleteExpenseReason, setDeleteExpenseReason] = useState("");
+  const [editBookTarget, setEditBookTarget] = useState<Rec | null>(null);
+  const [deleteBookTarget, setDeleteBookTarget] = useState<Rec | null>(null);
+  const [deleteBookReason, setDeleteBookReason] = useState("");
   const [presetParty] = useState(() => searchParams.get("party") ?? "");
 
   const banners = (
@@ -90,6 +114,30 @@ export default function CashBankClient(props: {
   const partyName = (id: unknown) => s(props.parties.find((p) => s(p.id) === s(id))?.name) || "—";
   const bankName = (id: unknown) => { const b = props.banks.find((x) => s(x.id) === s(id)); return b ? `${s(b.bank_name)} — ${s(b.account_title)}` : "—"; };
   const headName = (id: unknown) => { const h = props.expenseHeads.find((x) => s(x.id ?? x.account_id) === s(id)); return h ? `${s(h.code)} ${s(h.name ?? h.account_name)}`.trim() : s(id); };
+
+  // Entries owned by Cash/Bank edit/delete in place; system entries
+  // (sale/purchase/cheque/salary/…) link to their source module, where
+  // Edit/Delete reverse stock and ledger correctly.
+  const entryActions = (r: Rec) => {
+    const voucherId = s(r.voucher_id ?? r.id);
+    const sourceType = s(r.source_type);
+    const cancelled = s(r.status) === "cancelled";
+    if (!cancelled && EDITABLE_SOURCES.includes(sourceType)) {
+      return (
+        <span className="row-actions">
+          {props.canAdd && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setEditBookTarget({ ...r, voucher_id: voucherId })}>Edit</button>}
+          {props.canCancel && <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setDeleteBookReason(""); setDeleteBookTarget({ ...r, voucher_id: voucherId }); }}>Delete</button>}
+        </span>
+      );
+    }
+    const link = cancelled ? `/ledger?tab=vouchers&view=${voucherId}` : sourceLink(r) ?? `/ledger?tab=vouchers&view=${voucherId}`;
+    return (
+      <span className="row-actions">
+        <Link className="btn btn-small" href={link} title={cancelled ? "Deleted entry" : "Edit in its source module"}>Edit</Link>
+        {!cancelled && <Link className="btn btn-small" href={link} title="Delete in its source module">Delete</Link>}
+      </span>
+    );
+  };
 
   const dateFilter = (
     <div className="card no-print" style={{ padding: 12 }}>
@@ -151,24 +199,30 @@ export default function CashBankClient(props: {
         onClose={() => setTransferOpen(false)}
         onSaved={() => { setTransferOpen(false); toast("Transfer posted."); router.refresh(); }}
       />
+      {editBookTarget && (
+        <EditEntryModal
+          key={s(editBookTarget.voucher_id)}
+          target={editBookTarget}
+          onClose={() => setEditBookTarget(null)}
+          onSaved={() => { setEditBookTarget(null); toast("Entry edited — balances updated."); router.refresh(); }}
+        />
+      )}
       <ConfirmDialog
-        open={Boolean(cancelBookTarget)}
+        open={Boolean(deleteBookTarget)}
         title="Delete Entry"
-        message={`Delete entry ${s(cancelBookTarget?.voucher_number)} of Rs ${fmtMoney(Math.max(n(cancelBookTarget?.debit), n(cancelBookTarget?.credit)))}? A reversing voucher will be posted and balances restored.`}
+        message={`Delete entry ${s(deleteBookTarget?.voucher_number ?? deleteBookTarget?.number)} of Rs ${fmtMoney(Math.max(n(deleteBookTarget?.debit), n(deleteBookTarget?.credit), n(deleteBookTarget?.amount)))}? A reversing voucher will be posted and balances restored.`}
         confirmLabel="Delete Entry"
         requireReason
-        reason={cancelBookReason}
-        onReasonChange={setCancelBookReason}
+        reason={deleteBookReason}
+        onReasonChange={setDeleteBookReason}
         busy={busy}
-        onCancel={() => { setCancelBookTarget(null); setCancelBookReason(""); }}
+        onCancel={() => { setDeleteBookTarget(null); setDeleteBookReason(""); }}
         onConfirm={async () => {
-          if (!cancelBookTarget) return;
+          if (!deleteBookTarget || busy) return;
           setBusy(true);
-          const res = (s(cancelBookTarget.source_type) === "expense"
-            ? await cancelExpenseAction(s(cancelBookTarget.source_id), cancelBookReason.trim())
-            : await cancelVoucherAction(s(cancelBookTarget.voucher_id), cancelBookReason.trim())) as unknown as ActionResult;
+          const res = (await deleteCashEntryAction(s(deleteBookTarget.voucher_id), deleteBookReason.trim())) as unknown as ActionResult;
           setBusy(false);
-          if (res.ok) { toast("Entry deleted — effects reversed."); setCancelBookTarget(null); setCancelBookReason(""); router.refresh(); }
+          if (res.ok) { toast("Entry deleted — effects reversed."); setDeleteBookTarget(null); setDeleteBookReason(""); router.refresh(); }
           else setError(errText(res, "Could not delete the entry."));
         }}
       />
@@ -187,8 +241,7 @@ export default function CashBankClient(props: {
       closing={props.bookClosing}
       banks={props.banks}
       allowCash={allowCash}
-      canCancel={props.canCancel}
-      onDelete={(row) => { setCancelBookReason(""); setCancelBookTarget(row); }}
+      entryActions={entryActions}
     />
   );
 
@@ -200,7 +253,7 @@ export default function CashBankClient(props: {
       { key: "no", label: "Account No.", value: (r) => s(r.account_no) },
       { key: "balance", label: "Balance", numeric: true, value: (r) => n(r.balance), render: (r) => fmtMoney(r.balance as number) },
       { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
-      { key: "actions", label: "Actions", sortable: false, render: (r) => <span className="row-actions"><Link className="btn btn-small" href={`/cash-bank?tab=banks&bank=${s(r.id)}&from=${props.from}&to=${props.to}`}>Bank Book</Link><Link className="btn btn-small" href={`/cash-bank?tab=reconciliation&bank=${s(r.id)}`}>Reconcile</Link></span> },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => <span className="row-actions"><Link className="btn btn-small" href={`/cash-bank?tab=banks&bank=${s(r.id)}&from=${props.from}&to=${props.to}`}>Bank Book</Link><Link className="btn btn-small" href={`/cash-bank?tab=reconciliation&bank=${s(r.id)}`}>Reconcile</Link>{props.canAdd && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setEditBankTarget(r)}>Edit</button>}{props.canCancel && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setDeleteBankTarget(r)}>Delete</button>}</span> },
     ];
     return (
       <div>
@@ -223,6 +276,31 @@ export default function CashBankClient(props: {
           {bookPattern(false)}
         </div>
         <BankModal open={bankOpen} onClose={() => setBankOpen(false)} onSaved={() => { setBankOpen(false); toast("Bank account saved."); router.refresh(); }} />
+        {editBankTarget && (
+          <BankModal
+            key={s(editBankTarget.id)}
+            open
+            initial={editBankTarget}
+            onClose={() => setEditBankTarget(null)}
+            onSaved={() => { setEditBankTarget(null); toast("Bank account edited."); router.refresh(); }}
+          />
+        )}
+        <ConfirmDialog
+          open={Boolean(deleteBankTarget)}
+          title="Delete Bank Account"
+          message={`Delete bank account ${s(deleteBankTarget?.bank_name)} — ${s(deleteBankTarget?.account_title)} (${s(deleteBankTarget?.account_no)})? Blocked if any entries use it.`}
+          confirmLabel="Delete Bank Account"
+          busy={busy}
+          onCancel={() => setDeleteBankTarget(null)}
+          onConfirm={async () => {
+            if (!deleteBankTarget || busy) return;
+            setBusy(true);
+            const res = (await deleteMasterAction("bank_accounts", s(deleteBankTarget.id))) as unknown as ActionResult;
+            setBusy(false);
+            if (res.ok) { toast("Bank account deleted."); setDeleteBankTarget(null); router.refresh(); }
+            else setError(errText(res, "Could not delete the bank account."));
+          }}
+        />
         {modals}
       </div>
     );
@@ -241,6 +319,7 @@ export default function CashBankClient(props: {
       { key: "amount", label: "Amount", numeric: true, value: (r) => n(r.amount ?? r.total_debit), render: (r) => fmtMoney(n(r.amount ?? r.total_debit)) },
       { key: "source", label: "Source", value: (r) => s(r.source_type) || "—" },
       { key: "status", label: "Status", value: (r) => s(r.status), render: (r) => <StatusBadge status={s(r.status)} /> },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => entryActions(r) },
     ];
     return (
       <div>
@@ -264,7 +343,15 @@ export default function CashBankClient(props: {
       { key: "mode", label: "Mode", value: (r) => s(r.mode), render: (r) => <span>{s(r.mode) === "bank" ? `Bank — ${bankName(r.bank_account_id)}` : "Cash"}</span> },
       { key: "remarks", label: "Remarks", value: (r) => s(r.remarks) },
       { key: "attachment", label: "Attachment", value: (r) => s(r.attachment_name) },
-      { key: "actions", label: "Actions", sortable: false, render: (r) => props.canCancel ? <button type="button" className="btn btn-small" onClick={() => setCancelExpenseTarget(r)}>Cancel</button> : null },
+      {
+        key: "actions", label: "Actions", sortable: false,
+        render: (r) => s(r.status) === "cancelled" ? <StatusBadge status="cancelled" /> : (
+          <span className="row-actions">
+            {props.canAdd && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setEditExpenseTarget(r)}>Edit</button>}
+            {props.canCancel && <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setDeleteExpenseReason(""); setDeleteExpenseTarget(r); }}>Delete</button>}
+          </span>
+        ),
+      },
     ];
     const total = props.expenses.reduce((a, r) => a + n(r.amount), 0);
     return (
@@ -280,23 +367,36 @@ export default function CashBankClient(props: {
           <p className="note">Expense heads are managed in Settings → Expense Heads. Total this period: <b>Rs {fmtMoney(total)}</b></p>
           <DataTable rows={props.expenses} columns={cols} exportName="expenses" canExport={props.canExport} emptyText="No expenses in this period." />
         </div>
+        {editExpenseTarget && (
+          <ExpenseModal
+            key={s(editExpenseTarget.id)}
+            open
+            initial={editExpenseTarget}
+            heads={props.expenseHeads}
+            banks={bankOptions}
+            onClose={() => setEditExpenseTarget(null)}
+            onSaved={() => { setEditExpenseTarget(null); toast("Expense edited — balances updated."); router.refresh(); }}
+          />
+        )}
         <ConfirmDialog
-          open={Boolean(cancelExpenseTarget)}
-          title="Cancel Expense"
-          message={`Cancel this expense of Rs ${fmtMoney(cancelExpenseTarget?.amount as number)}? Its voucher will be reversed.`}
-          confirmLabel="Cancel Expense"
+          open={Boolean(deleteExpenseTarget)}
+          title="Delete Expense"
+          message={`Delete this expense of Rs ${fmtMoney(deleteExpenseTarget?.amount as number)}? Its voucher will be reversed and balances restored.`}
+          confirmLabel="Delete Expense"
           requireReason
-          reason={cancelExpenseReason}
-          onReasonChange={setCancelExpenseReason}
+          reason={deleteExpenseReason}
+          onReasonChange={setDeleteExpenseReason}
           busy={busy}
-          onCancel={() => { setCancelExpenseTarget(null); setCancelExpenseReason(""); }}
+          onCancel={() => { setDeleteExpenseTarget(null); setDeleteExpenseReason(""); }}
           onConfirm={async () => {
-            if (!cancelExpenseTarget) return;
+            if (!deleteExpenseTarget || busy) return;
             setBusy(true);
-            const res = (await cancelExpenseAction(s(cancelExpenseTarget.id), cancelExpenseReason.trim())) as unknown as ActionResult;
+            const res = (s(deleteExpenseTarget.voucher_id)
+              ? await deleteCashEntryAction(s(deleteExpenseTarget.voucher_id), deleteExpenseReason.trim())
+              : await cancelExpenseAction(s(deleteExpenseTarget.id), deleteExpenseReason.trim())) as unknown as ActionResult;
             setBusy(false);
-            if (res.ok) { toast("Expense cancelled."); setCancelExpenseTarget(null); setCancelExpenseReason(""); router.refresh(); }
-            else setError(errText(res, "Could not cancel the expense."));
+            if (res.ok) { toast("Expense deleted — effects reversed."); setDeleteExpenseTarget(null); setDeleteExpenseReason(""); router.refresh(); }
+            else setError(errText(res, "Could not delete the expense."));
           }}
         />
         {modals}
@@ -312,6 +412,7 @@ export default function CashBankClient(props: {
       { key: "narration", label: "Narration", value: (r) => s(r.narration) },
       { key: "amount", label: "Amount", numeric: true, value: (r) => n(r.amount ?? r.total_debit), render: (r) => fmtMoney(n(r.amount ?? r.total_debit)) },
       { key: "status", label: "Status", value: (r) => s(r.status), render: (r) => <StatusBadge status={s(r.status)} /> },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => entryActions(r) },
     ];
     return (
       <div>
@@ -341,14 +442,19 @@ export default function CashBankClient(props: {
             type="checkbox"
             checked={Boolean(r.cleared)}
             aria-label="Mark cleared"
+            disabled={busy}
             onChange={async (e) => {
+              if (busy) return;
+              setBusy(true);
               const res = (await markClearedAction(s(r.id ?? r.line_id), e.target.checked)) as unknown as ActionResult;
+              setBusy(false);
               if (res.ok) router.refresh();
               else setError(errText(res, "Could not update reconciliation."));
             }}
           />
         ),
       },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => entryActions(r) },
     ];
     const clearedIn = props.bankBook.filter((r) => r.cleared).reduce((a, r) => a + n(r.debit), 0);
     const clearedOut = props.bankBook.filter((r) => r.cleared).reduce((a, r) => a + n(r.credit), 0);
@@ -402,9 +508,11 @@ export default function CashBankClient(props: {
           date={props.closeDate}
           locked={locked}
           isAdmin={props.isAdmin}
+          canDelete={props.canCancel}
           systemCash={systemCash}
           countedSaved={countedSaved}
           onSaved={() => { toast("Day closing saved."); router.refresh(); }}
+          onDeleted={() => { toast("Day closing deleted — day reopened."); router.refresh(); }}
         />
         {modals}
       </div>
@@ -434,7 +542,6 @@ export default function CashBankClient(props: {
 /* along the bottom. Selecting a month/date shows that day's entries.  */
 /* ------------------------------------------------------------------ */
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DELETABLE_SOURCES = ["manual", "transfer", "expense"];
 
 function BookPattern(props: {
   tab: string;
@@ -447,8 +554,7 @@ function BookPattern(props: {
   closing: number;
   banks: Rec[];
   allowCash: boolean;
-  canCancel: boolean;
-  onDelete: (row: Rec) => void;
+  entryActions: (row: Rec) => ReactNode;
 }) {
   const router = useRouter();
   // Optimistic month/date: highlight the clicked month/date immediately
@@ -519,9 +625,7 @@ function BookPattern(props: {
                 <td className="no-print">
                   <span className="row-actions">
                     <Link className="btn btn-small" href={`/ledger?tab=vouchers&view=${s(r.voucher_id)}`}>View</Link>
-                    {props.canCancel && DELETABLE_SOURCES.includes(s(r.source_type)) && (
-                      <button type="button" className="btn btn-small" onClick={() => props.onDelete(r)}>Delete</button>
-                    )}
+                    {props.entryActions(r)}
                   </span>
                 </td>
               </tr>
@@ -789,22 +893,23 @@ function PaymentModal({
 }
 
 function ExpenseModal({
-  open, heads, banks, onClose, onSaved, defaultDate,
+  open, heads, banks, onClose, onSaved, defaultDate, initial,
 }: {
   open: boolean;
   defaultDate?: string;
+  initial?: Rec;
   heads: Rec[];
   banks: BankOption[];
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [date, setDate] = useState(defaultDate ?? todayISO());
-  const [headId, setHeadId] = useState("");
-  const [amount, setAmount] = useState("");
-  const [mode, setMode] = useState<"cash" | "bank">("cash");
-  const [bankId, setBankId] = useState("");
-  const [remarks, setRemarks] = useState("");
-  const [attachment, setAttachment] = useState("");
+  const [date, setDate] = useState(s(initial?.date) || defaultDate || todayISO());
+  const [headId, setHeadId] = useState(s(initial?.head_account_id));
+  const [amount, setAmount] = useState(initial ? String(n(initial.amount)) : "");
+  const [mode, setMode] = useState<"cash" | "bank">(s(initial?.mode) === "bank" ? "bank" : "cash");
+  const [bankId, setBankId] = useState(s(initial?.bank_account_id));
+  const [remarks, setRemarks] = useState(s(initial?.remarks));
+  const [attachment, setAttachment] = useState(s(initial?.attachment_name));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -813,8 +918,9 @@ function ExpenseModal({
     if (!headId) { setError("Select an expense head."); return; }
     if (!(Number(amount) > 0)) { setError("Enter an amount."); return; }
     if (mode === "bank" && !bankId) { setError("Select the bank account."); return; }
+    if (busy) return;
     setBusy(true);
-    const res = (await addExpenseAction({
+    const input = {
       date,
       head_account_id: headId,
       amount: Number(amount),
@@ -822,14 +928,17 @@ function ExpenseModal({
       bank_account_id: mode === "bank" ? bankId : null,
       remarks: remarks || undefined,
       attachment_name: attachment || null,
-    })) as unknown as ActionResult;
+    };
+    const res = (initial
+      ? await editExpenseAction(s(initial.id), input)
+      : await addExpenseAction(input)) as unknown as ActionResult;
     setBusy(false);
     if (res.ok) onSaved();
     else setError(errText(res, "Could not save the expense."));
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Add Expense">
+    <Modal open={open} onClose={onClose} title={initial ? "Edit Expense" : "Add Expense"}>
       {error && <div className="error">{error}</div>}
       <div className="form-grid">
         <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
@@ -855,7 +964,7 @@ function ExpenseModal({
       {attachment && <p className="note">Attached: {attachment}</p>}
       <div className="modal-foot">
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : "Save Expense"}</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : initial ? "Save Changes" : "Save Expense"}</button>
       </div>
     </Modal>
   );
@@ -930,57 +1039,122 @@ function TransferModal({
   );
 }
 
-function BankModal({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({ bank_name: "", branch: "", account_title: "", account_no: "", opening_balance: "" });
+function BankModal({ open, onClose, onSaved, initial }: { open: boolean; onClose: () => void; onSaved: () => void; initial?: Rec }) {
+  const [form, setForm] = useState({
+    bank_name: s(initial?.bank_name), branch: s(initial?.branch),
+    account_title: s(initial?.account_title), account_no: s(initial?.account_no),
+    opening_balance: "", active: initial ? initial.active !== false : true,
+  });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
+    if (busy) return;
     setBusy(true); setError(null);
     const res = (await saveBankAccountAction({
+      id: initial ? s(initial.id) : undefined,
       bank_name: form.bank_name.trim(),
       branch: form.branch.trim() || null,
       account_title: form.account_title.trim(),
       account_no: form.account_no.trim(),
-      opening_balance: Number(form.opening_balance) || 0,
-      active: true,
+      opening_balance: initial ? undefined : Number(form.opening_balance) || 0,
+      active: form.active,
     })) as unknown as ActionResult;
     setBusy(false);
     if (res.ok) onSaved();
     else setError(errText(res, "Could not save the bank account."));
   };
   return (
-    <Modal open={open} onClose={onClose} title="Add Bank Account">
+    <Modal open={open} onClose={onClose} title={initial ? "Edit Bank Account" : "Add Bank Account"}>
       {error && <div className="error">{error}</div>}
       <div className="form-grid">
         <FormField label="Bank Name" required><input value={form.bank_name} onChange={(e) => setForm({ ...form, bank_name: e.target.value })} /></FormField>
         <FormField label="Branch"><input value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} /></FormField>
         <FormField label="Account Title" required><input value={form.account_title} onChange={(e) => setForm({ ...form, account_title: e.target.value })} /></FormField>
         <FormField label="Account No." required><input value={form.account_no} onChange={(e) => setForm({ ...form, account_no: e.target.value })} /></FormField>
-        <FormField label="Opening Balance (Rs)"><input type="number" min="0" step="0.01" value={form.opening_balance} onChange={(e) => setForm({ ...form, opening_balance: e.target.value })} /></FormField>
+        {!initial && <FormField label="Opening Balance (Rs)"><input type="number" min="0" step="0.01" value={form.opening_balance} onChange={(e) => setForm({ ...form, opening_balance: e.target.value })} /></FormField>}
       </div>
+      {initial && <label className="check-row"><input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} /> Active</label>}
       <div className="modal-foot">
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn btn-primary" disabled={busy || !form.bank_name.trim() || !form.account_no.trim()} onClick={submit}>{busy ? "Saving…" : "Save Bank Account"}</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy || !form.bank_name.trim() || !form.account_title.trim() || !form.account_no.trim()} onClick={submit}>{busy ? "Saving…" : initial ? "Save Changes" : "Save Bank Account"}</button>
       </div>
     </Modal>
   );
 }
 
-function DayClosingSection({ date, locked, isAdmin, systemCash, countedSaved, onSaved }: { date: string; locked: boolean; isAdmin: boolean; systemCash: number; countedSaved: number | null; onSaved: () => void }) {
+function EditEntryModal({ target, onClose, onSaved }: { target: Rec; onClose: () => void; onSaved: () => void }) {
+  const [date, setDate] = useState(s(target.date) || todayISO());
+  const [amount, setAmount] = useState(String(Math.max(n(target.debit), n(target.credit), n(target.amount))));
+  const [narration, setNarration] = useState(s(target.narration));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (busy) return;
+    if (!date) { setError("Select a date."); return; }
+    if (!(Number(amount) > 0)) { setError("Enter an amount."); return; }
+    setBusy(true); setError(null);
+    const res = (await editCashEntryAction(s(target.voucher_id), {
+      amount: Number(amount), date, narration: narration.trim() || undefined,
+    })) as unknown as ActionResult;
+    setBusy(false);
+    if (res.ok) onSaved();
+    else setError(errText(res, "Could not edit the entry."));
+  };
+  return (
+    <Modal open onClose={onClose} title={`Edit Entry ${s(target.voucher_number ?? target.number)}`}>
+      {error && <div className="error">{error}</div>}
+      <p className="note">{s(target.party_name) || s(target.contra_name) || s(target.source_type)} — the old entry is reversed and reposted with the new amount/date; allocations are re-applied up to the new amount.</p>
+      <div className="form-grid">
+        <FormField label="Date" required><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></FormField>
+        <FormField label="Amount (Rs)" required><input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></FormField>
+      </div>
+      <FormField label="Narration"><input value={narration} onChange={(e) => setNarration(e.target.value)} /></FormField>
+      <div className="modal-foot">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : "Save Changes"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function DayClosingSection({ date, locked, isAdmin, canDelete, systemCash, countedSaved, onSaved, onDeleted }: { date: string; locked: boolean; isAdmin: boolean; canDelete: boolean; systemCash: number; countedSaved: number | null; onSaved: () => void; onDeleted: () => void }) {
   const [open, setOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [counted, setCounted] = useState(countedSaved === null ? "" : String(countedSaved));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (locked && !isAdmin) return <p className="note">This day is locked. Only Admin can change it.</p>;
+  if (locked && !isAdmin && !canDelete) return <p className="note">This day is locked. Only Admin can change it.</p>;
   const diff = counted === "" ? null : Number(counted) - systemCash;
   return (
     <div>
+      {error && !open && <div className="error">{error}</div>}
       <div className="toolbar" style={{ marginTop: 12 }}>
-        <button type="button" className="btn btn-primary" onClick={() => { setCounted(countedSaved === null ? "" : String(countedSaved)); setError(null); setOpen(true); }}>
-          {locked ? "Re-close Day" : "Close Day — Count Cash"}
-        </button>
+        {(!locked || isAdmin) && (
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => { setCounted(countedSaved === null ? "" : String(countedSaved)); setError(null); setOpen(true); }}>
+            {locked ? "Edit Day Closing — Re-close Day" : "Close Day — Count Cash"}
+          </button>
+        )}
+        {locked && canDelete && (
+          <button type="button" className="btn" disabled={busy} onClick={() => { setError(null); setDeleteOpen(true); }}>Delete Day Closing</button>
+        )}
         <span className="note">Count the physical cash, enter it, and the day locks.</span>
       </div>
+      <ConfirmDialog
+        open={deleteOpen}
+        title="Delete Day Closing"
+        message={`Delete the day closing for ${fmtDate(date)}? The day reopens; cash entries are not changed.`}
+        confirmLabel="Delete Day Closing"
+        busy={busy}
+        onCancel={() => setDeleteOpen(false)}
+        onConfirm={async () => {
+          if (busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteDayClosingAction(date)) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { setDeleteOpen(false); onDeleted(); }
+          else { setDeleteOpen(false); setError(errText(res, "Could not delete the day closing.")); }
+        }}
+      />
       <Modal open={open} onClose={() => setOpen(false)} title={`Day Closing — ${fmtDate(date)}`}>
         {error && <div className="error">{error}</div>}
         <div className="stat-grid" style={{ marginBottom: 12 }}>

@@ -12,7 +12,8 @@ import {
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
-import { Modal } from "@/components/Modal";
+import { deleteChequeAction, updateChequeAction } from "@/app/actions/editdelete";
+import { ConfirmDialog, Modal } from "@/components/Modal";
 import { stripQueryParams } from "@/components/NavSelect";
 import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, PartyPicker, type BankOption, type PartyOption } from "@/components/Pickers";
@@ -47,6 +48,8 @@ export default function ChequesClient(props: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState<null | "received" | "issued">(null);
+  const [editTarget, setEditTarget] = useState<Rec | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Rec | null>(null);
   const [actionTarget, setActionTarget] = useState<{ cheque: Rec; kind: "deposit" | "clear" | "bounce" | "cancel" | "endorse" } | null>(null);
   const [depositBank, setDepositBank] = useState("");
   const [actionDate, setActionDate] = useState(todayISO());
@@ -85,6 +88,7 @@ export default function ChequesClient(props: {
   const suppliers: PartyOption[] = props.parties.filter((p) => ["supplier", "both"].includes(s(p.type))).map((p) => ({ id: s(p.id), name: s(p.name), code: s(p.code), type: s(p.type), balance: n(p.balance) }));
 
   const runAction = async (fn: () => Promise<ActionResult>, okMsg: string) => {
+    if (busy) return;
     setBusy(true); setError(null);
     const res = await fn();
     setBusy(false);
@@ -110,11 +114,13 @@ export default function ChequesClient(props: {
         return (
           <span className="row-actions">
             <Link className="btn btn-small" href={`/cheques?view=${s(r.id)}&from=${props.from}&to=${props.to}`}>View</Link>
-            {props.canEdit && st === "pending" && dir === "received" && <button type="button" className="btn btn-small" onClick={() => setActionTarget({ cheque: r, kind: "deposit" })}>Deposit</button>}
-            {props.canEdit && (st === "pending" || st === "deposited") && <button type="button" className="btn btn-small" onClick={() => setActionTarget({ cheque: r, kind: "clear" })}>Clear</button>}
-            {props.canEdit && (st === "pending" || st === "deposited" || st === "cleared") && <button type="button" className="btn btn-small" onClick={() => setActionTarget({ cheque: r, kind: "bounce" })}>Bounce</button>}
-            {props.canEdit && st === "pending" && dir === "received" && !r.endorsed_supplier_id && <button type="button" className="btn btn-small" onClick={() => setActionTarget({ cheque: r, kind: "endorse" })}>Endorse</button>}
-            {props.canEdit && (st === "pending" || st === "deposited") && <button type="button" className="btn btn-small" onClick={() => setActionTarget({ cheque: r, kind: "cancel" })}>Cancel</button>}
+            {props.canEdit && st === "pending" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setEditTarget(r)}>Edit</button>}
+            {props.canEdit && st === "pending" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setDeleteTarget(r)}>Delete</button>}
+            {props.canEdit && st === "pending" && dir === "received" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setActionTarget({ cheque: r, kind: "deposit" })}>Deposit</button>}
+            {props.canEdit && (st === "pending" || st === "deposited") && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setActionTarget({ cheque: r, kind: "clear" })}>Clear</button>}
+            {props.canEdit && (st === "pending" || st === "deposited" || st === "cleared") && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setActionTarget({ cheque: r, kind: "bounce" })}>Bounce</button>}
+            {props.canEdit && st === "pending" && dir === "received" && !r.endorsed_supplier_id && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setActionTarget({ cheque: r, kind: "endorse" })}>Endorse</button>}
+            {props.canEdit && st === "deposited" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setActionTarget({ cheque: r, kind: "cancel" })}>Cancel</button>}
           </span>
         );
       },
@@ -182,10 +188,49 @@ export default function ChequesClient(props: {
         <p className="note">No status events yet.</p>
       )}
       <div className="modal-foot">
+        {props.canEdit && s(props.detail.cheque.status) === "pending" && (
+          <button type="button" className="btn" disabled={busy} onClick={() => setEditTarget(props.detail!.cheque)}>Edit</button>
+        )}
+        {props.canEdit && s(props.detail.cheque.status) === "pending" && (
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => setDeleteTarget(props.detail!.cheque)}>Delete</button>
+        )}
+        {props.canEdit && s(props.detail.cheque.status) === "deposited" && (
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => setActionTarget({ cheque: props.detail!.cheque, kind: "cancel" })}>Cancel Cheque</button>
+        )}
         <button type="button" className="btn btn-primary" onClick={closeDetail}>Close</button>
       </div>
     </Modal>
   ) : null;
+
+  const editDeleteModals = (
+    <>
+      {editTarget && (
+        <ChequeEditModal
+          key={s(editTarget.id)}
+          cheque={editTarget}
+          partyLabel={partyName(editTarget.party_id)}
+          onClose={() => setEditTarget(null)}
+          onSaved={() => { setEditTarget(null); toast("Cheque edited."); router.refresh(); }}
+        />
+      )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Cheque"
+        message={`Delete pending cheque ${s(deleteTarget?.serial)} (${s(deleteTarget?.cheque_no)}) of Rs ${fmtMoney(deleteTarget?.amount as number)} for ${partyName(deleteTarget?.party_id)}? Linked invoice allocations are removed and balances reopen.`}
+        confirmLabel="Delete Cheque"
+        busy={busy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteChequeAction(s(deleteTarget.id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Cheque deleted."); setDeleteTarget(null); router.refresh(); }
+          else setError(errText(res, "Could not delete the cheque."));
+        }}
+      />
+    </>
+  );
 
   const actionModal = actionTarget ? (
     <Modal
@@ -237,7 +282,7 @@ export default function ChequesClient(props: {
         <FormField label="Reason"><input value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Optional reason" /></FormField>
       )}
       <div className="modal-foot">
-        <button type="button" className="btn" onClick={() => setActionTarget(null)}>Back</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => setActionTarget(null)}>Back</button>
         <button
           type="button"
           className={actionTarget.kind === "bounce" || actionTarget.kind === "cancel" ? "btn btn-danger" : "btn btn-primary"}
@@ -278,6 +323,7 @@ export default function ChequesClient(props: {
         )}
         {detailModal}
         {actionModal}
+        {editDeleteModals}
       </div>
     );
   }
@@ -352,6 +398,7 @@ export default function ChequesClient(props: {
       />
       {detailModal}
       {actionModal}
+      {editDeleteModals}
     </div>
   );
 }
@@ -380,6 +427,7 @@ function ChequeFormModal({
     .map((p) => ({ id: s(p.id), name: s(p.name), code: s(p.code), type: s(p.type), balance: n(p.balance) }));
 
   const submit = async (confirmDuplicate = false) => {
+    if (busy) return;
     setError(null);
     if (!form.party_id) { setError("Select a party."); return; }
     if (!form.cheque_no.trim() || !form.bank.trim()) { setError("Cheque number and bank are required."); return; }
@@ -437,6 +485,63 @@ function ChequeFormModal({
       <div className="modal-foot">
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => submit(false)}>{busy ? "Saving…" : "Save Cheque"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ChequeEditModal({
+  cheque, partyLabel, onClose, onSaved,
+}: {
+  cheque: Rec;
+  partyLabel: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState({
+    cheque_no: s(cheque.cheque_no), bank: s(cheque.bank), branch: s(cheque.branch),
+    amount: String(n(cheque.amount)), cheque_date: s(cheque.cheque_date),
+    due_date: s(cheque.due_date), remarks: s(cheque.remarks),
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy) return;
+    setError(null);
+    if (!form.cheque_no.trim() || !form.bank.trim()) { setError("Cheque number and bank are required."); return; }
+    if (!(Number(form.amount) > 0)) { setError("Enter an amount."); return; }
+    setBusy(true);
+    const res = (await updateChequeAction(s(cheque.id), {
+      cheque_no: form.cheque_no.trim(),
+      bank: form.bank.trim(),
+      branch: form.branch.trim() || null,
+      amount: Number(form.amount),
+      cheque_date: form.cheque_date,
+      due_date: form.due_date,
+      remarks: form.remarks || undefined,
+    })) as unknown as ActionResult;
+    setBusy(false);
+    if (res.ok) onSaved();
+    else setError(errText(res, "Could not edit the cheque."));
+  };
+
+  return (
+    <Modal open onClose={onClose} title={`Edit Cheque ${s(cheque.serial)}`} size="wide">
+      {error && <div className="error">{error}</div>}
+      <p className="note">{partyLabel} — {s(cheque.direction)} cheque, entry date {fmtDate(s(cheque.entry_date))}. Party and direction cannot change; delete and re-add if they are wrong.</p>
+      <div className="form-grid">
+        <FormField label="Cheque No." required><input value={form.cheque_no} onChange={(e) => setForm({ ...form, cheque_no: e.target.value })} /></FormField>
+        <FormField label="Bank" required><input value={form.bank} onChange={(e) => setForm({ ...form, bank: e.target.value })} /></FormField>
+        <FormField label="Branch"><input value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} /></FormField>
+        <FormField label="Amount (Rs)" required><input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></FormField>
+        <FormField label="Cheque Date"><input type="date" value={form.cheque_date} onChange={(e) => setForm({ ...form, cheque_date: e.target.value })} /></FormField>
+        <FormField label="Due Date"><input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} /></FormField>
+      </div>
+      <FormField label="Remarks"><input value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></FormField>
+      <div className="modal-foot">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : "Save Changes"}</button>
       </div>
     </Modal>
   );

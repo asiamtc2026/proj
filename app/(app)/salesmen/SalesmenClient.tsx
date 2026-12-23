@@ -9,7 +9,8 @@ import { BarChart, CHART_COLORS } from "@/components/Charts";
 import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { FormField } from "@/components/Fields";
-import { Modal } from "@/components/Modal";
+import { ConfirmDialog, Modal } from "@/components/Modal";
+import { deleteMasterAction } from "@/app/actions/editdelete";
 import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, type BankOption } from "@/components/Pickers";
 import { StatCard, StatusBadge } from "@/components/Bits";
@@ -48,6 +49,7 @@ export default function SalesmenClient(props: {
   const [payAmount, setPayAmount] = useState("");
   const [payMode, setPayMode] = useState<"cash" | "bank">("cash");
   const [payBank, setPayBank] = useState("");
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
 
   const banners = (
     <>
@@ -99,7 +101,8 @@ export default function SalesmenClient(props: {
       render: (r) => (
         <span className="row-actions">
           <Link className="btn btn-small" href={`/salesmen?salesman=${s(r.id)}&from=${props.from}&to=${props.to}`}>Report</Link>
-          {props.canEdit && <button type="button" className="btn btn-small" onClick={() => openSalesman(r)}>Edit</button>}
+          {props.canEdit && <button type="button" className="btn btn-small" disabled={busy} onClick={() => openSalesman(r)}>Edit</button>}
+          {props.canEdit && <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => setDelTarget(r)}>Delete</button>}
         </span>
       ),
     },
@@ -267,6 +270,22 @@ export default function SalesmenClient(props: {
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete Salesman — ${s(delTarget?.name)}`}
+        message="Delete this salesman? If he has sales, recovery or commission history, deletion will be blocked — set him Inactive instead."
+        confirmLabel="Delete"
+        busy={busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteMasterAction("salesmen", s(delTarget.id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Salesman deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); setError(errText(res, "Could not delete the salesman.")); }
+        }}
+      />
     </div>
   );
 }

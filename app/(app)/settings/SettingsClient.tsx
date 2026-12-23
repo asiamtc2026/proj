@@ -9,6 +9,7 @@ import {
   updateSettingsAction, upsertRoleAction,
 } from "@/app/actions/settings";
 import { saveAccountAction } from "@/app/actions/ledger";
+import { deleteMasterAction, deleteRoleAction, deleteUserAction } from "@/app/actions/editdelete";
 import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
@@ -221,6 +222,7 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
   };
 
   const [editOpen, setEditOpen] = useState(false);
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
   const openEditor = (roleId: string) => {
     setSelectedId(roleId); setDirtyFor(""); setDraft({}); setFlags({}); b.setError(null);
     setEditOpen(true);
@@ -247,9 +249,12 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
                 <td>{s(r.key)}</td>
                 <td className="num">{permCount(r)}</td>
                 <td className="row-actions">
-                  <button type="button" className="btn btn-small" onClick={() => openEditor(s(r.id))}>
+                  <button type="button" className="btn btn-small" disabled={b.busy} onClick={() => openEditor(s(r.id))}>
                     {props.isAdmin ? "Edit Permissions" : "View Permissions"}
                   </button>
+                  {props.isAdmin && r.is_system !== true && (
+                    <button type="button" className="btn btn-small btn-danger" disabled={b.busy} onClick={() => setDelTarget(r)}>Delete</button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -318,6 +323,22 @@ function RolesTab(props: { roles: Rec[]; isAdmin: boolean }) {
         )}
       </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete Role — ${s(delTarget?.name)}`}
+        message="Delete this role? It can only be deleted when no user is assigned to it. System roles cannot be deleted."
+        confirmLabel="Delete"
+        busy={b.busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || b.busy) return;
+          b.setBusy(true); b.setError(null);
+          const res = (await deleteRoleAction(s(delTarget.id))) as unknown as ActionResult;
+          b.setBusy(false);
+          if (res.ok) { b.setSuccess("Role deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); b.setError(errText(res, "Could not delete the role.")); }
+        }}
+      />
     </div>
   );
 }
@@ -327,6 +348,7 @@ function UsersTab(props: { users: Rec[]; roles: Rec[]; salesmen: Rec[]; demo: bo
   const b = useBanner();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ email: "", display_name: "", role_id: s(props.roles[0]?.id), password: "", salesman_id: "" });
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
 
   const roleName = (id: unknown) => s(props.roles.find((r) => s(r.id) === s(id))?.name) || "—";
 
@@ -351,7 +373,7 @@ function UsersTab(props: { users: Rec[]; roles: Rec[]; salesmen: Rec[]; demo: bo
       key: "role", label: "Role", value: (r) => roleName(r.role_id),
       render: (r) => props.isAdmin ? (
         <select
-          className="inp" style={{ width: "auto" }} value={s(r.role_id)}
+          className="inp" style={{ width: "auto" }} value={s(r.role_id)} disabled={b.busy}
           onChange={async (e) => {
             const res = (await setUserRoleAction(s(r.id), e.target.value)) as unknown as ActionResult;
             if (res.ok) { b.setSuccess("Role updated."); router.refresh(); }
@@ -364,6 +386,14 @@ function UsersTab(props: { users: Rec[]; roles: Rec[]; salesmen: Rec[]; demo: bo
     },
     { key: "salesman", label: "Salesman Link", value: (r) => s(props.salesmen.find((x) => s(x.id) === s(r.salesman_id))?.name) || "—" },
     { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
+    {
+      key: "actions", label: "Actions", sortable: false,
+      render: (r) => props.isAdmin ? (
+        <button type="button" className="btn btn-small btn-danger" disabled={b.busy} onClick={() => setDelTarget(r)}>
+          {r.active === false ? "Delete" : "Delete / Deactivate"}
+        </button>
+      ) : null,
+    },
   ];
 
   return (
@@ -404,6 +434,22 @@ function UsersTab(props: { users: Rec[]; roles: Rec[]; salesmen: Rec[]; demo: bo
           <button type="button" className="btn btn-primary" disabled={b.busy || !form.email.trim() || !form.display_name.trim()} onClick={submit}>{b.busy ? "Saving…" : "Save User"}</button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete User — ${s(delTarget?.display_name)}`}
+        message="This deactivates the user account and signs them out everywhere, keeping audit history intact. You cannot delete your own account."
+        confirmLabel="Delete / Deactivate"
+        busy={b.busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || b.busy) return;
+          b.setBusy(true); b.setError(null);
+          const res = (await deleteUserAction(s(delTarget.id))) as unknown as ActionResult;
+          b.setBusy(false);
+          if (res.ok) { b.setSuccess("User deleted / deactivated."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); b.setError(errText(res, "Could not delete the user.")); }
+        }}
+      />
     </div>
   );
 }
@@ -412,8 +458,16 @@ function HeadsTab(props: { expenseHeads: Rec[]; isAdmin: boolean; canEdit: boole
   const router = useRouter();
   const b = useBanner();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ code: "", name: "" });
+  const [form, setForm] = useState({ id: "", code: "", name: "", group_name: "Expenses", active: true });
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
   const editable = props.isAdmin || props.canEdit;
+  const openHead = (r?: Rec) => {
+    b.setError(null);
+    setForm(r
+      ? { id: s(r.id), code: s(r.code), name: s(r.name ?? r.account_name), group_name: s(r.group_name) || "Expenses", active: r.active !== false }
+      : { id: "", code: "", name: "", group_name: "Expenses", active: true });
+    setOpen(true);
+  };
 
   const cols: Column<Rec>[] = [
     { key: "code", label: "Code", value: (r) => s(r.code) },
@@ -421,6 +475,15 @@ function HeadsTab(props: { expenseHeads: Rec[]; isAdmin: boolean; canEdit: boole
     { key: "group", label: "Group", value: (r) => s(r.group_name) },
     { key: "balance", label: "Balance (period)", numeric: true, value: (r) => n(r.debit) - n(r.credit), render: (r) => <span>{n(r.debit) - n(r.credit) ? `${(n(r.debit) - n(r.credit)).toLocaleString("en-PK", { minimumFractionDigits: 2 })}` : "—"}</span> },
     { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
+    {
+      key: "actions", label: "Actions", sortable: false,
+      render: (r) => editable ? (
+        <span className="row-actions">
+          <button type="button" className="btn btn-small" disabled={b.busy} onClick={() => openHead(r)}>Edit</button>
+          {r.is_system !== true && <button type="button" className="btn btn-small btn-danger" disabled={b.busy} onClick={() => setDelTarget(r)}>Delete</button>}
+        </span>
+      ) : null,
+    },
   ];
 
   return (
@@ -428,11 +491,11 @@ function HeadsTab(props: { expenseHeads: Rec[]; isAdmin: boolean; canEdit: boole
       {b.node}
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>Expense Heads</h2>
-        <div className="spacer">{editable && <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>+ Add Expense Head</button>}</div>
+        <div className="spacer">{editable && <button type="button" className="btn btn-primary" disabled={b.busy} onClick={() => openHead()}>+ Add Expense Head</button>}</div>
       </div>
       <p className="note">Each head is an expense account in the chart of accounts (5101 Rent, 5102 Electricity, …). New heads are created as expense accounts.</p>
       <DataTable rows={props.expenseHeads} columns={cols} exportName="expense-heads" canExport={props.canExport} emptyText="No expense heads loaded." />
-      <Modal open={open} onClose={() => setOpen(false)} title="Add Expense Head">
+      <Modal open={open} onClose={() => setOpen(false)} title={form.id ? "Edit Expense Head" : "Add Expense Head"}>
         {b.error && <div className="error">{b.error}</div>}
         <div className="form-grid">
           <FormField label="Account Code" required hint="Next free 51xx code, e.g. 5112"><input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} /></FormField>
@@ -444,16 +507,32 @@ function HeadsTab(props: { expenseHeads: Rec[]; isAdmin: boolean; canEdit: boole
             type="button" className="btn btn-primary" disabled={b.busy || !form.name.trim() || !form.code.trim()}
             onClick={async () => {
               b.setBusy(true); b.setError(null);
-              const res = (await saveAccountAction({ code: form.code.trim(), name: form.name.trim(), type: "expense", group_name: "Expenses", active: true })) as unknown as ActionResult;
+              const res = (await saveAccountAction({ id: form.id || undefined, code: form.code.trim(), name: form.name.trim(), type: "expense", group_name: form.group_name, active: form.active })) as unknown as ActionResult;
               b.setBusy(false);
-              if (res.ok) { b.setSuccess("Expense head added."); setOpen(false); router.refresh(); }
-              else b.setError(errText(res, "Could not add the expense head."));
+              if (res.ok) { b.setSuccess(form.id ? "Expense head updated." : "Expense head added."); setOpen(false); router.refresh(); }
+              else b.setError(errText(res, form.id ? "Could not edit the expense head." : "Could not add the expense head."));
             }}
           >
-            {b.busy ? "Saving…" : "Add Head"}
+            {b.busy ? "Saving…" : form.id ? "Save Head" : "Add Head"}
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete Expense Head — ${s(delTarget?.name ?? delTarget?.account_name)}`}
+        message="Delete this expense head? System heads and heads with ledger entries cannot be deleted."
+        confirmLabel="Delete"
+        busy={b.busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || b.busy) return;
+          b.setBusy(true); b.setError(null);
+          const res = (await deleteMasterAction("accounts", s(delTarget.id))) as unknown as ActionResult;
+          b.setBusy(false);
+          if (res.ok) { b.setSuccess("Expense head deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); b.setError(errText(res, "Could not delete the expense head.")); }
+        }}
+      />
     </div>
   );
 }

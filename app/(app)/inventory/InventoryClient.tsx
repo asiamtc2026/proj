@@ -18,6 +18,7 @@ import {
   saveProductFlowAction,
   saveUnitAction,
 } from "@/app/actions/inventory";
+import { deleteMasterAction } from "@/app/actions/editdelete";
 import Barcode from "@/components/Barcode";
 import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
@@ -374,6 +375,37 @@ export default function InventoryClient({
   const [catForm, setCatForm] = useState<Rec>({ id: "", name: "", parent_id: "", active: true });
   const [unitOpen, setUnitOpen] = useState(false);
   const [unitForm, setUnitForm] = useState<Rec>({ id: "", name: "", active: true });
+  const [deleteMasterTarget, setDeleteMasterTarget] = useState<{ table: "categories" | "units"; id: string; name: string; label: string } | null>(null);
+
+  const deleteMaster = () =>
+    runOp("delete-master", async () => {
+      if (!deleteMasterTarget) return;
+      setError(null);
+      const res = (await deleteMasterAction(deleteMasterTarget.table, deleteMasterTarget.id)) as unknown as ActionResult;
+      if (res.ok) {
+        toast(`${deleteMasterTarget.label} deleted.`);
+        setDeleteMasterTarget(null);
+        router.refresh();
+      } else {
+        // Blocked (still in use): show the server reason plainly.
+        const msg = errText(res, `Could not delete this ${deleteMasterTarget.label.toLowerCase()}. It may still be in use.`);
+        setError(msg);
+        toast(msg, true);
+        setDeleteMasterTarget(null);
+      }
+    });
+
+  const deleteMasterDialog = (
+    <ConfirmDialog
+      open={Boolean(deleteMasterTarget)}
+      title={`Delete ${deleteMasterTarget?.label ?? ""}`}
+      message={`Delete "${deleteMasterTarget?.name ?? ""}" permanently? This only works if no product or other record uses it — if it is in use, deletion will be blocked.`}
+      confirmLabel={`Delete ${deleteMasterTarget?.label ?? ""}`}
+      busy={opBusy("delete-master")}
+      onCancel={() => { if (!opBusyRef.current.has("delete-master")) setDeleteMasterTarget(null); }}
+      onConfirm={deleteMaster}
+    />
+  );
 
   const submitCategory = async () => {
     setBusy(true); setError(null);
@@ -492,7 +524,12 @@ export default function InventoryClient({
       { key: "parent", label: "Parent", value: (r) => (r.parent_id ? catName(r.parent_id) : "—") },
       { key: "products", label: "Products", numeric: true, value: (r) => products.filter((p) => s(p.category_id) === s(r.id) || s(p.subcategory_id) === s(r.id)).length },
       { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
-      { key: "actions", label: "Actions", sortable: false, render: (r) => canEdit ? <button type="button" className="btn btn-small" onClick={() => { setCatForm({ ...r, parent_id: s(r.parent_id) }); setCatOpen(true); }}>Edit</button> : null },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => canEdit ? (
+        <span className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => { setCatForm({ ...r, parent_id: s(r.parent_id) }); setCatOpen(true); }}>Edit</button>
+          <button type="button" className="btn btn-small btn-danger" disabled={opBusy("delete-master")} onClick={() => setDeleteMasterTarget({ table: "categories", id: s(r.id), name: s(r.name), label: "Category" })}>Delete</button>
+        </span>
+      ) : null },
     ];
     return (
       <div className="card">
@@ -516,6 +553,7 @@ export default function InventoryClient({
             <button type="button" className="btn btn-primary" disabled={busy || !s(catForm.name).trim()} onClick={submitCategory}>{busy ? "Saving…" : "Save Category"}</button>
           </div>
         </Modal>
+        {deleteMasterDialog}
       </div>
     );
   }
@@ -524,7 +562,12 @@ export default function InventoryClient({
     const cols: Column<Rec>[] = [
       { key: "name", label: "Unit", value: (r) => s(r.name) },
       { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
-      { key: "actions", label: "Actions", sortable: false, render: (r) => canEdit ? <button type="button" className="btn btn-small" onClick={() => { setUnitForm({ ...r }); setUnitOpen(true); }}>Edit</button> : null },
+      { key: "actions", label: "Actions", sortable: false, render: (r) => canEdit ? (
+        <span className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => { setUnitForm({ ...r }); setUnitOpen(true); }}>Edit</button>
+          <button type="button" className="btn btn-small btn-danger" disabled={opBusy("delete-master")} onClick={() => setDeleteMasterTarget({ table: "units", id: s(r.id), name: s(r.name), label: "Unit" })}>Delete</button>
+        </span>
+      ) : null },
     ];
     return (
       <div className="card">
@@ -543,6 +586,7 @@ export default function InventoryClient({
             <button type="button" className="btn btn-primary" disabled={busy || !s(unitForm.name).trim()} onClick={submitUnit}>{busy ? "Saving…" : "Save Unit"}</button>
           </div>
         </Modal>
+        {deleteMasterDialog}
       </div>
     );
   }

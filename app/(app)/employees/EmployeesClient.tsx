@@ -12,7 +12,10 @@ import {
 import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
-import { Modal } from "@/components/Modal";
+import { ConfirmDialog, Modal } from "@/components/Modal";
+import {
+  deleteAdvanceAction, deleteMasterAction, deleteSalaryAction, editAdvanceAction,
+} from "@/app/actions/editdelete";
 import { stripQueryParams } from "@/components/NavSelect";
 import { NavSelect } from "@/components/NavSelect";
 import { BankAccountPicker, type BankOption } from "@/components/Pickers";
@@ -56,6 +59,21 @@ export default function EmployeesClient(props: {
   const [empOpen, setEmpOpen] = useState(false);
   const [form, setForm] = useState<Rec>(emptyEmployee());
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [delTarget, setDelTarget] = useState<{ kind: "employee" | "advance" | "salary"; id: string; label: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const confirmDelete = async () => {
+    if (!delTarget || deleting) return;
+    setDeleting(true); setError(null);
+    const res = (delTarget.kind === "employee"
+      ? await deleteMasterAction("employees", delTarget.id)
+      : delTarget.kind === "advance"
+        ? await deleteAdvanceAction(delTarget.id)
+        : await deleteSalaryAction(delTarget.id)) as unknown as ActionResult;
+    setDeleting(false);
+    if (res.ok) { toast(`${delTarget.label} deleted.`); setDelTarget(null); router.refresh(); }
+    else { setDelTarget(null); setError(errText(res, `Could not delete the ${delTarget.label.toLowerCase()}.`)); }
+  };
 
   const banners = (
     <>
@@ -164,7 +182,8 @@ export default function EmployeesClient(props: {
       key: "actions", label: "Actions", sortable: false,
       render: (r) => (
         <span className="row-actions">
-          {props.canEdit && <button type="button" className="btn btn-small" onClick={() => openEmployee(r)}>Edit</button>}
+          {props.canEdit && <button type="button" className="btn btn-small" disabled={deleting} onClick={() => openEmployee(r)}>Edit</button>}
+          {props.canEdit && <button type="button" className="btn btn-small btn-danger" disabled={deleting} onClick={() => setDelTarget({ kind: "employee", id: s(r.id), label: `Employee ${s(r.name)}` })}>Delete</button>}
           <Link className="btn btn-small" href={`/employees?tab=advances&employee=${s(r.id)}`}>Advances</Link>
         </span>
       ),
@@ -207,7 +226,7 @@ export default function EmployeesClient(props: {
           {profile.advances.length ? (
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>Date</th><th className="num">Amount</th><th className="num">Installment</th><th className="num">Recovered</th><th>Status</th></tr></thead>
+                <thead><tr><th>Date</th><th className="num">Amount</th><th className="num">Installment</th><th className="num">Recovered</th><th>Status</th><th></th></tr></thead>
                 <tbody>
                   {profile.advances.map((a, i) => (
                     <tr key={s(a.id) || i}>
@@ -216,6 +235,7 @@ export default function EmployeesClient(props: {
                       <td className="num">{fmtMoney(a.installment as number)}</td>
                       <td className="num">{fmtMoney(a.recovered as number)}</td>
                       <td><StatusBadge status={s(a.status)} /></td>
+                      <td>{props.canEdit && <span className="row-actions"><Link className="btn btn-small" href={`/employees?tab=advances&employee=${s(profile.employee.id)}`}>Edit</Link><button type="button" className="btn btn-small btn-danger" disabled={deleting} onClick={() => setDelTarget({ kind: "advance", id: s(a.id), label: "Advance" })}>Delete</button></span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -233,7 +253,7 @@ export default function EmployeesClient(props: {
                       <td>{monthLabel(s(sal.month))}</td>
                       <td className="num">{props.seeSalary ? fmtMoney(sal.net as number) : "—"}</td>
                       <td><StatusBadge status={s(sal.status)} /></td>
-                      <td><Link className="btn btn-small" href={`/employees/salary/${s(sal.id)}/print`}>Slip</Link></td>
+                      <td><span className="row-actions"><Link className="btn btn-small" href={`/employees/salary/${s(sal.id)}/print`}>Slip</Link>{props.canEdit && s(sal.status) !== "paid" && <button type="button" className="btn btn-small btn-danger" disabled={deleting} onClick={() => setDelTarget({ kind: "salary", id: s(sal.id), label: "Salary" })}>Delete</button>}</span></td>
                     </tr>
                   ))}
                 </tbody>
@@ -245,6 +265,19 @@ export default function EmployeesClient(props: {
           </div>
         </Modal>
       )}
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete ${delTarget?.label ?? ""}`}
+        message={delTarget?.kind === "employee"
+          ? "Delete this employee? If the employee has attendance, salary or advance history, deletion will be blocked — set the employee Inactive instead."
+          : delTarget?.kind === "advance"
+            ? "Delete this advance? Its cash/bank payment and any salary recoveries will be reversed."
+            : "Delete this unpaid salary? It can be generated again for the month."}
+        confirmLabel="Delete"
+        busy={deleting}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={confirmDelete}
+      />
       {employeeModal}
     </div>
   );
@@ -422,6 +455,7 @@ function SalaryTab(props: {
   const [payMode, setPayMode] = useState<"cash" | "bank">("cash");
   const [payBank, setPayBank] = useState("");
   const [regenTarget, setRegenTarget] = useState<Rec | null>(null);
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
 
   const salaryOf = (empId: string) => props.salaries.find((x) => s(x.employee_id) === empId);
 
@@ -438,8 +472,8 @@ function SalaryTab(props: {
     setBusy(true); setError(null);
     const res = (await regenerateSalaryAction(s(regenTarget.id), { overtime: Number(overtime) || 0 })) as unknown as ActionResult;
     setBusy(false);
-    if (res.ok) { toast(`Salary regenerated for ${props.empName(regenTarget.employee_id)}.`); setRegenTarget(null); router.refresh(); }
-    else setError(errText(res, "Could not regenerate salary."));
+    if (res.ok) { toast(`Salary updated for ${props.empName(regenTarget.employee_id)}.`); setRegenTarget(null); router.refresh(); }
+    else setError(errText(res, "Could not edit the salary."));
   };
 
   const cols: Column<Rec>[] = [
@@ -457,8 +491,9 @@ function SalaryTab(props: {
       render: (r) => (
         <span className="row-actions">
           <Link className="btn btn-small" href={`/employees/salary/${s(r.id)}/print`}>Slip</Link>
-          {s(r.status) !== "paid" && props.canAdd && <button type="button" className="btn btn-small" onClick={() => setPayTarget(r)}>Pay</button>}
-          {s(r.status) !== "paid" && props.canAdd && <button type="button" className="btn btn-small" onClick={() => { setRegenTarget(r); setOvertime(String(n(r.overtime))); }}>Regenerate</button>}
+          {s(r.status) !== "paid" && props.canAdd && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setPayTarget(r)}>Pay</button>}
+          {s(r.status) !== "paid" && props.canAdd && <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setRegenTarget(r); setOvertime(String(n(r.overtime))); }}>Edit</button>}
+          {s(r.status) !== "paid" && props.canAdd && <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => setDelTarget(r)}>Delete</button>}
         </span>
       ),
     },
@@ -519,13 +554,13 @@ function SalaryTab(props: {
         </div>
       </Modal>
 
-      <Modal open={Boolean(regenTarget)} onClose={() => setRegenTarget(null)} title={`Regenerate Salary — ${props.empName(regenTarget?.employee_id)}`}>
+      <Modal open={Boolean(regenTarget)} onClose={() => setRegenTarget(null)} title={`Edit Salary — ${props.empName(regenTarget?.employee_id)}`}>
         {error && <div className="error">{error}</div>}
-        <p className="note">The generated salary for {monthLabel(props.month)} will be replaced using the latest attendance and advances.</p>
+        <p className="note">Editing regenerates the salary for {monthLabel(props.month)} using the latest attendance, advances and the overtime below.</p>
         <FormField label="Overtime (Rs)"><input type="number" min="0" step="0.01" value={overtime} onChange={(e) => setOvertime(e.target.value)} /></FormField>
         <div className="modal-foot">
           <button type="button" className="btn" onClick={() => setRegenTarget(null)}>Cancel</button>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={regenerate}>{busy ? "Regenerating…" : "Regenerate Salary"}</button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={regenerate}>{busy ? "Saving…" : "Save Salary"}</button>
         </div>
       </Modal>
 
@@ -558,6 +593,22 @@ function SalaryTab(props: {
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title={`Delete Salary — ${props.empName(delTarget?.employee_id)}`}
+        message={`Delete the unpaid salary for ${monthLabel(props.month)}? It can be generated again.`}
+        confirmLabel="Delete"
+        busy={busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteSalaryAction(s(delTarget.id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Salary deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); setError(errText(res, "Could not delete the salary.")); }
+        }}
+      />
       {props.employeeModal}
     </div>
   );
@@ -580,6 +631,17 @@ function AdvancesTab(props: {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ date: todayISO(), amount: "", installment: "", mode: "cash", bank_account_id: "", remarks: "" });
+  const [editTarget, setEditTarget] = useState<Rec | null>(null);
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
+
+  const openAdvance = (a?: Rec) => {
+    setError(null);
+    setEditTarget(a ?? null);
+    setForm(a
+      ? { date: s(a.date) || todayISO(), amount: s(a.amount), installment: s(a.installment), mode: "cash", bank_account_id: "", remarks: s(a.remarks) }
+      : { date: todayISO(), amount: "", installment: "", mode: "cash", bank_account_id: "", remarks: "" });
+    setOpen(true);
+  };
 
   const advances = props.employeeDetail?.advances ?? [];
   const cols: Column<Rec>[] = [
@@ -590,6 +652,15 @@ function AdvancesTab(props: {
     { key: "remaining", label: "Remaining", numeric: true, value: (r) => n(r.amount) - n(r.recovered), render: (r) => fmtMoney(n(r.amount) - n(r.recovered)) },
     { key: "status", label: "Status", value: (r) => s(r.status), render: (r) => <StatusBadge status={s(r.status)} /> },
     { key: "remarks", label: "Remarks", value: (r) => s(r.remarks) },
+    {
+      key: "actions", label: "Actions", sortable: false,
+      render: (r) => props.canAdd ? (
+        <span className="row-actions">
+          <button type="button" className="btn btn-small" disabled={busy} onClick={() => openAdvance(r)}>Edit</button>
+          <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => setDelTarget(r)}>Delete</button>
+        </span>
+      ) : null,
+    },
   ];
 
   return (
@@ -599,7 +670,7 @@ function AdvancesTab(props: {
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>Employee Advances / Loans</h2>
         <div className="spacer">
-          {props.canAdd && props.employeeId && <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>+ Give Advance</button>}
+          {props.canAdd && props.employeeId && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => openAdvance()}>+ Give Advance</button>}
         </div>
       </div>
       <div className="filter-bar">
@@ -615,8 +686,9 @@ function AdvancesTab(props: {
       ) : (
         <EmptyState text="Select an employee to see advances." />
       )}
-      <Modal open={open} onClose={() => setOpen(false)} title={`Give Advance — ${props.empName(props.employeeId)}`}>
+      <Modal open={open} onClose={() => setOpen(false)} title={`${editTarget ? "Edit" : "Give"} Advance — ${props.empName(props.employeeId)}`}>
         {error && <div className="error">{error}</div>}
+        {editTarget && <p className="note">Editing reverses the original payment and re-posts it from the source below — pick the same Cash/Bank it was originally paid from. An advance already recovered in salary cannot be edited.</p>}
         <div className="form-grid">
           <FormField label="Date" required><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></FormField>
           <FormField label="Amount (Rs)" required><input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></FormField>
@@ -635,25 +707,52 @@ function AdvancesTab(props: {
           <button
             type="button" className="btn btn-primary" disabled={busy || !(Number(form.amount) > 0) || (form.mode === "bank" && !form.bank_account_id)}
             onClick={async () => {
+              if (busy) return;
               setBusy(true); setError(null);
-              const res = (await addAdvanceAction({
-                employee_id: props.employeeId,
-                date: form.date,
-                amount: Number(form.amount),
-                installment: Number(form.installment) || 0,
-                mode: form.mode as "cash" | "bank",
-                bank_account_id: form.mode === "bank" ? form.bank_account_id : null,
-                remarks: form.remarks || undefined,
-              })) as unknown as ActionResult;
+              const res = (editTarget
+                ? await editAdvanceAction(s(editTarget.id), {
+                    employee_id: props.employeeId,
+                    date: form.date,
+                    amount: Number(form.amount),
+                    installment: Number(form.installment) || 0,
+                    mode: form.mode as "cash" | "bank",
+                    bank_account_id: form.mode === "bank" ? form.bank_account_id : null,
+                    remarks: form.remarks || undefined,
+                  })
+                : await addAdvanceAction({
+                    employee_id: props.employeeId,
+                    date: form.date,
+                    amount: Number(form.amount),
+                    installment: Number(form.installment) || 0,
+                    mode: form.mode as "cash" | "bank",
+                    bank_account_id: form.mode === "bank" ? form.bank_account_id : null,
+                    remarks: form.remarks || undefined,
+                  })) as unknown as ActionResult;
               setBusy(false);
-              if (res.ok) { toast("Advance given."); setOpen(false); router.refresh(); }
-              else setError(errText(res, "Could not give the advance."));
+              if (res.ok) { toast(editTarget ? "Advance updated." : "Advance given."); setOpen(false); setEditTarget(null); router.refresh(); }
+              else setError(errText(res, editTarget ? "Could not edit the advance." : "Could not give the advance."));
             }}
           >
-            {busy ? "Saving…" : "Give Advance"}
+            {busy ? "Saving…" : editTarget ? "Save Advance" : "Give Advance"}
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title="Delete Advance"
+        message={`Delete the advance of Rs ${fmtMoney(delTarget?.amount as number)} dated ${fmtDate(s(delTarget?.date))}? Its cash/bank payment and any salary recoveries will be reversed.`}
+        confirmLabel="Delete"
+        busy={busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteAdvanceAction(s(delTarget.id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Advance deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); setError(errText(res, "Could not delete the advance.")); }
+        }}
+      />
       {props.employeeModal}
     </div>
   );

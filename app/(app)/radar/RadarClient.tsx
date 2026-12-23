@@ -10,7 +10,8 @@ import { updateSettingsAction } from "@/app/actions/settings";
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
-import { Modal } from "@/components/Modal";
+import { ConfirmDialog, Modal } from "@/components/Modal";
+import { deleteMasterAction } from "@/app/actions/editdelete";
 import PrintButton from "@/components/PrintButton";
 import { addDaysISO, fmtDate, fmtMoney, todayISO } from "@/components/format";
 import { errText, type ActionResult } from "@/components/contract";
@@ -49,6 +50,7 @@ export default function RadarClient(props: {
   const [statusFilter, setStatusFilter] = useState("active");
   const [snoozeTarget, setSnoozeTarget] = useState<Rec | null>(null);
   const [snoozeDays, setSnoozeDays] = useState("3");
+  const [delTarget, setDelTarget] = useState<Rec | null>(null);
 
   const banners = (
     <>
@@ -65,7 +67,10 @@ export default function RadarClient(props: {
   };
 
   const markRead = async (a: Rec) => {
+    if (busy) return;
+    setBusy(true); setError(null);
     const res = (await markAlertReadAction(s(a.id))) as unknown as ActionResult;
+    setBusy(false);
     if (res.ok) router.refresh();
     else setError(errText(res, "Could not mark the alert read."));
   };
@@ -116,8 +121,9 @@ export default function RadarClient(props: {
         return (
           <span className="row-actions">
             {link && <Link className="btn btn-small" href={link}>Open Record</Link>}
-            {props.canEdit && s(r.status) === "new" && <button type="button" className="btn btn-small" onClick={() => markRead(r)}>Mark Read</button>}
-            {props.canEdit && s(r.status) !== "resolved" && <button type="button" className="btn btn-small" onClick={() => setSnoozeTarget(r)}>Snooze</button>}
+            {props.canEdit && s(r.status) === "new" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => markRead(r)}>Mark Read</button>}
+            {props.canEdit && s(r.status) !== "resolved" && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setSnoozeTarget(r)}>Snooze</button>}
+            {props.canEdit && <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => setDelTarget(r)}>Delete</button>}
           </span>
         );
       },
@@ -197,6 +203,22 @@ export default function RadarClient(props: {
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(delTarget)}
+        title="Delete Alert"
+        message={`Delete this alert? ${s(delTarget?.message)} If the condition still exists, the next radar check may raise it again.`}
+        confirmLabel="Delete"
+        busy={busy}
+        onCancel={() => setDelTarget(null)}
+        onConfirm={async () => {
+          if (!delTarget || busy) return;
+          setBusy(true); setError(null);
+          const res = (await deleteMasterAction("alerts", s(delTarget.id))) as unknown as ActionResult;
+          setBusy(false);
+          if (res.ok) { toast("Alert deleted."); setDelTarget(null); router.refresh(); }
+          else { setDelTarget(null); setError(errText(res, "Could not delete the alert.")); }
+        }}
+      />
     </div>
   );
 }

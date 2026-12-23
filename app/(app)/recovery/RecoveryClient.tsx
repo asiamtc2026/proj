@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import { receivePaymentAction } from "@/app/actions/cashbank";
 import { createChequeAction } from "@/app/actions/cheques";
 import { addFollowUpAction } from "@/app/actions/parties";
+import { deleteFollowUpAction, saveFollowUpAction } from "@/app/actions/editdelete";
 import { StatCard, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -46,6 +47,10 @@ export default function RecoveryClient(props: {
   const [fuParty, setFuParty] = useState("");
   const [recvOpen, setRecvOpen] = useState(Boolean(props.partyId));
   const [recvParty, setRecvParty] = useState(props.partyId);
+  const [fuEdit, setFuEdit] = useState<Rec | null>(null);
+  const [fuDel, setFuDel] = useState<Rec | null>(null);
+  const [fuBusy, setFuBusy] = useState(false);
+  const [fuError, setFuError] = useState<string | null>(null);
 
   const partyName = (id: unknown) => s(props.parties.find((p) => s(p.id) === s(id))?.name) || s(id);
   const salesmanName = (id: unknown) => s(props.salesmen.find((x) => s(x.id) === s(id))?.name) || "—";
@@ -101,13 +106,33 @@ export default function RecoveryClient(props: {
   ) : null;
 
   const followUpModal = (
-    <FollowUpModal
-      open={fuOpen}
-      parties={customers}
-      presetParty={fuParty}
-      onClose={() => setFuOpen(false)}
-      onSaved={() => { setFuOpen(false); toast("Follow-up added."); router.refresh(); }}
-    />
+    <>
+      <FollowUpModal
+        key={fuEdit ? `edit-${s(fuEdit.id)}` : `new-${fuParty}`}
+        open={fuOpen}
+        parties={customers}
+        presetParty={fuParty}
+        editing={fuEdit}
+        onClose={() => { setFuOpen(false); setFuEdit(null); }}
+        onSaved={() => { setFuOpen(false); toast(fuEdit ? "Follow-up updated." : "Follow-up added."); setFuEdit(null); router.refresh(); }}
+      />
+      <ConfirmDialog
+        open={Boolean(fuDel)}
+        title="Delete Follow-up"
+        message={`Delete the follow-up for ${partyName(fuDel?.party_id)} dated ${fmtDate(s(fuDel?.date))}?`}
+        confirmLabel="Delete"
+        busy={fuBusy}
+        onCancel={() => setFuDel(null)}
+        onConfirm={async () => {
+          if (!fuDel || fuBusy) return;
+          setFuBusy(true); setFuError(null);
+          const res = (await deleteFollowUpAction(s(fuDel.id))) as unknown as ActionResult;
+          setFuBusy(false);
+          if (res.ok) { toast("Follow-up deleted."); setFuDel(null); router.refresh(); }
+          else { setFuDel(null); setFuError(errText(res, "Could not delete the follow-up.")); }
+        }}
+      />
+    </>
   );
 
   if (tab === "receive") {
@@ -162,7 +187,9 @@ export default function RecoveryClient(props: {
         key: "actions", label: "Actions", sortable: false,
         render: (r) => (
           <span className="row-actions">
-            <button type="button" className="btn btn-small" onClick={() => { setFuParty(s(r.party_id)); setFuOpen(true); }}>Add Follow-up</button>
+            {props.canAdd && <button type="button" className="btn btn-small" disabled={fuBusy} onClick={() => { setFuEdit(r); setFuParty(s(r.party_id)); setFuOpen(true); }}>Edit</button>}
+            {props.canAdd && <button type="button" className="btn btn-small btn-danger" disabled={fuBusy} onClick={() => setFuDel(r)}>Delete</button>}
+            <button type="button" className="btn btn-small" onClick={() => { setFuEdit(null); setFuParty(s(r.party_id)); setFuOpen(true); }}>Add Follow-up</button>
             <button type="button" className="btn btn-small" onClick={() => setReminderParty(r)}>Reminder</button>
             <Link className="btn btn-small" href={`/recovery?tab=receive&party=${s(r.party_id)}`}>Receive</Link>
           </span>
@@ -171,10 +198,11 @@ export default function RecoveryClient(props: {
     ];
     return (
       <div>
+        {fuError && <div className="error">{fuError}</div>}
         <div className="card">
             <div className="toolbar">
             <h2 style={{ margin: 0 }}>Who to Call / Visit Today</h2>
-            <div className="spacer">{props.canAdd && <button type="button" className="btn btn-primary" onClick={() => { setFuParty(""); setFuOpen(true); }}>+ Add Follow-up</button>}</div>
+            <div className="spacer">{props.canAdd && <button type="button" className="btn btn-primary" disabled={fuBusy} onClick={() => { setFuEdit(null); setFuParty(""); setFuOpen(true); }}>+ Add Follow-up</button>}</div>
           </div>
           <DataTable rows={todayList} columns={cols} exportName="followups-today" canExport={props.canExport} emptyText="No follow-ups due today." />
         </div>
@@ -233,7 +261,7 @@ export default function RecoveryClient(props: {
         <span className="row-actions">
           <Link className="btn btn-small" href={`/recovery?tab=receive&party=${s(r.party_id)}`}>Receive</Link>
           <button type="button" className="btn btn-small" onClick={() => setReminderParty(r)}>Reminder</button>
-          <button type="button" className="btn btn-small" onClick={() => { setFuParty(s(r.party_id)); setFuOpen(true); }}>Follow-up</button>
+          <button type="button" className="btn btn-small" onClick={() => { setFuEdit(null); setFuParty(s(r.party_id)); setFuOpen(true); }}>Follow-up</button>
         </span>
       ),
     },
@@ -451,16 +479,19 @@ function ReceiveForm({
 }
 
 function FollowUpModal({
-  open, parties, presetParty, onClose, onSaved,
+  open, parties, presetParty, editing, onClose, onSaved,
 }: {
   open: boolean;
   parties: PartyOption[];
   presetParty: string;
+  editing: Rec | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [partyId, setPartyId] = useState(presetParty);
-  const [fu, setFu] = useState({ date: todayISO(), promise_date: "", next_followup_date: "", status: "pending", remarks: "" });
+  const [partyId, setPartyId] = useState(editing ? s(editing.party_id) : presetParty);
+  const [fu, setFu] = useState(editing
+    ? { date: s(editing.date) || todayISO(), promise_date: s(editing.promise_date), next_followup_date: s(editing.next_followup_date), status: s(editing.status) || "pending", remarks: s(editing.remarks) }
+    : { date: todayISO(), promise_date: "", next_followup_date: "", status: "pending", remarks: "" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -468,24 +499,32 @@ function FollowUpModal({
     setError(null);
     if (!partyId) { setError("Select a customer."); return; }
     if (!fu.remarks.trim()) { setError("Remarks are required."); return; }
+    if (busy) return;
     setBusy(true);
-    const res = (await addFollowUpAction({
+    const input = {
       party_id: partyId,
       date: fu.date,
       promise_date: fu.promise_date || null,
       next_followup_date: fu.next_followup_date || null,
-      status: fu.status,
+      status: fu.status as "pending" | "promised" | "partially_paid" | "disputed" | "paid",
       remarks: fu.remarks.trim(),
-    })) as unknown as ActionResult;
+    };
+    const res = (editing
+      ? await saveFollowUpAction({ id: s(editing.id), ...input })
+      : await addFollowUpAction(input)) as unknown as ActionResult;
     setBusy(false);
     if (res.ok) onSaved();
-    else setError(errText(res, "Could not add the follow-up."));
+    else setError(errText(res, editing ? "Could not edit the follow-up." : "Could not add the follow-up."));
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Add Follow-up">
+    <Modal open={open} onClose={onClose} title={editing ? "Edit Follow-up" : "Add Follow-up"}>
       {error && <div className="error">{error}</div>}
-      <FormField label="Customer" required><PartyPicker parties={parties} value={partyId} onChange={setPartyId} /></FormField>
+      <FormField label="Customer" required hint={editing ? "Customer cannot be changed on edit" : undefined}>
+        {editing
+          ? <input value={parties.find((p) => p.id === partyId)?.name ?? partyId} disabled readOnly />
+          : <PartyPicker parties={parties} value={partyId} onChange={setPartyId} />}
+      </FormField>
       <div className="form-grid">
         <FormField label="Date" required><input type="date" value={fu.date} onChange={(e) => setFu({ ...fu, date: e.target.value })} /></FormField>
         <FormField label="Status" required>
@@ -502,7 +541,7 @@ function FollowUpModal({
       </div>
       <FormField label="Remarks" required><textarea rows={3} value={fu.remarks} onChange={(e) => setFu({ ...fu, remarks: e.target.value })} /></FormField>
       <div className="modal-foot">
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>{busy ? "Saving…" : "Save Follow-up"}</button>
       </div>
     </Modal>

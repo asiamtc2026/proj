@@ -5,8 +5,9 @@ import { NavSelect } from "@/components/NavSelect";
 import { useClientTab } from "@/components/useClientTab";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { deactivatePartyAction, savePartyAction } from "@/app/actions/parties";
+import { deleteMasterAction } from "@/app/actions/editdelete";
 import { openingBalancesAction } from "@/app/actions/settings";
 import { EmptyState, StatusBadge } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
@@ -52,6 +53,8 @@ export default function PartiesClient(props: {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Rec>(emptyParty());
   const [deactivateTarget, setDeactivateTarget] = useState<Rec | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Rec | null>(null);
+  const deleteBusyRef = useRef(false);
   const [typeFilter, setTypeFilter] = useState(props.type || "all");
 
   const banners = (
@@ -66,7 +69,10 @@ export default function PartiesClient(props: {
     setOpen(true);
   };
 
+  const submitBusyRef = useRef(false);
   const submit = async () => {
+    if (submitBusyRef.current) return;
+    submitBusyRef.current = true;
     setBusy(true); setError(null);
     const isNew = !s(form.id);
     const res = (await savePartyAction({
@@ -90,7 +96,7 @@ export default function PartiesClient(props: {
       notes: s(form.notes).trim() || null,
     })) as unknown as ActionResult & { party?: Rec };
     if (!res.ok) {
-      setBusy(false);
+      setBusy(false); submitBusyRef.current = false;
       setError(errText(res, "Could not save the party."));
       return;
     }
@@ -106,13 +112,13 @@ export default function PartiesClient(props: {
         payables: s(form.opening_type) === "credit" ? [entry] : [],
       })) as unknown as ActionResult;
       if (!obRes.ok) {
-        setBusy(false);
+        setBusy(false); submitBusyRef.current = false;
         setError(`Party saved, but the opening balance could not be posted: ${errText(obRes, "unknown error")}`);
         router.refresh();
         return;
       }
     }
-    setBusy(false);
+    setBusy(false); submitBusyRef.current = false;
     toast("Party saved.");
     setOpen(false);
     router.refresh();
@@ -193,6 +199,40 @@ export default function PartiesClient(props: {
         setBusy(false);
         if (res.ok) { toast("Party deactivated."); setDeactivateTarget(null); router.refresh(); }
         else setError(errText(res, "Could not deactivate the party."));
+      }}
+    />
+  );
+
+  const deleteDialog = (
+    <ConfirmDialog
+      open={Boolean(deleteTarget)}
+      title="Delete Party"
+      message={`Delete "${s(deleteTarget?.name)}" permanently? This only works if the party has no invoices, payments, ledger or other records — if it has history, deletion will be blocked and you should use Deactivate instead.`}
+      confirmLabel="Delete Party"
+      busy={busy}
+      onCancel={() => { if (!deleteBusyRef.current) setDeleteTarget(null); }}
+      onConfirm={async () => {
+        if (!deleteTarget || deleteBusyRef.current) return;
+        deleteBusyRef.current = true;
+        setBusy(true);
+        setError(null);
+        try {
+          const res = (await deleteMasterAction("parties", s(deleteTarget.id))) as unknown as ActionResult;
+          if (res.ok) {
+            toast("Party deleted.");
+            setDeleteTarget(null);
+            router.refresh();
+          } else {
+            // Blocked (party has history): show the server reason plainly.
+            const msg = errText(res, "Could not delete this party. It may have records — use Deactivate instead.");
+            setError(msg);
+            toast(msg, true);
+            setDeleteTarget(null);
+          }
+        } finally {
+          deleteBusyRef.current = false;
+          setBusy(false);
+        }
       }}
     />
   );
@@ -291,7 +331,8 @@ export default function PartiesClient(props: {
         <span className="row-actions">
           <Link className="btn btn-small" href={`/parties/${s(r.id)}`}>Profile</Link>
           {props.canEdit && !r.is_walkin && <button type="button" className="btn btn-small" onClick={() => openParty(r)}>Edit</button>}
-          {props.canEdit && !r.is_walkin && r.active !== false && <button type="button" className="btn btn-small" onClick={() => setDeactivateTarget(r)}>Deactivate</button>}
+          {props.canEdit && !r.is_walkin && r.active !== false && <button type="button" className="btn btn-small" disabled={busy} onClick={() => setDeactivateTarget(r)}>Deactivate</button>}
+          {props.canEdit && !r.is_walkin && <button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => setDeleteTarget(r)}>Delete</button>}
         </span>
       ),
     },
@@ -325,6 +366,7 @@ export default function PartiesClient(props: {
       />
       {partyModal}
       {deactivateDialog}
+      {deleteDialog}
     </div>
   );
 }

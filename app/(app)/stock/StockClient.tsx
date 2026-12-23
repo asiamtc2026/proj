@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { openingStockAction } from "@/app/actions/inventory";
 import { physicalCountAction, stockAdjustmentAction } from "@/app/actions/stock";
+import { deleteStockEntryAction } from "@/app/actions/editdelete";
 import { EmptyState, PrintShell } from "@/components/Bits";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormField } from "@/components/Fields";
@@ -159,6 +160,57 @@ export default function StockClient({
         { key: "avg", label: "Avg Cost After", numeric: true, value: (r: Rec) => n(r.avg_cost_after), render: (r: Rec) => fmtMoney(r.avg_cost_after as number) } as Column<Rec>,
       ] : []),
       { key: "reason", label: "Reason", value: (r) => s(r.reason) },
+      {
+        key: "actions", label: "Actions", sortable: false,
+        render: (r) => {
+          const docType = s(r.doc_type);
+          const docId = s(r.doc_id);
+          if (!docId) return <span className="muted">—</span>;
+          // Sale/purchase movements are edited/deleted in their own module
+          // (deep link opens that invoice's Edit form / Delete confirm).
+          if (docType === "sale") {
+            return (
+              <span className="row-actions">
+                <Link className="btn btn-small" href={`/sales?view=${docId}&edit=1`}>Edit</Link>
+                <Link className="btn btn-small btn-danger" href={`/sales?view=${docId}&delete=1`}>Delete</Link>
+              </span>
+            );
+          }
+          if (docType === "purchase") {
+            return (
+              <span className="row-actions">
+                <Link className="btn btn-small" href={`/purchases?view=${docId}&edit=1`}>Edit</Link>
+                <Link className="btn btn-small btn-danger" href={`/purchases?view=${docId}&delete=1`}>Delete</Link>
+              </span>
+            );
+          }
+          // Return movements: the movement only carries the return id, not
+          // its invoice id, so link to the returns list where the invoice
+          // View holds each return's Edit/Delete.
+          if (docType === "sale_return") {
+            return <Link className="btn btn-small" href="/sales?tab=returns">Edit / Delete in Sales Returns</Link>;
+          }
+          if (docType === "purchase_return") {
+            return <Link className="btn btn-small" href="/purchases?tab=returns">Edit / Delete in Purchase Returns</Link>;
+          }
+          if (docType === "reversal") return <span className="muted">Reversal</span>;
+          if (docType === "opening" || docType === "adjustment") {
+            return (
+              <button type="button" className="btn btn-small btn-danger" disabled={busy}
+                onClick={async () => {
+                  if (busy) return;
+                  if (!window.confirm("Delete this stock entry? Stock and ledger effects will be reversed.")) return;
+                  setBusy(true); setError(null);
+                  const res = (await deleteStockEntryAction(docId)) as unknown as ActionResult;
+                  setBusy(false);
+                  if (res.ok) { toast("Stock entry deleted — effects reversed."); router.refresh(); }
+                  else setError(errText(res, "Could not delete the stock entry."));
+                }}>Delete</button>
+            );
+          }
+          return <span className="muted">—</span>;
+        },
+      },
     ];
     const prod = prodById(productId);
     return (
@@ -183,6 +235,7 @@ export default function StockClient({
           <>
             <h2>{s(prod.code)} — {s(prod.name)} <span className="note">(on hand: {fmtNum(n(prod.qty_on_hand))})</span></h2>
             <DataTable rows={ledgerRows} columns={cols} exportName="stock-ledger" canExport={canExport} emptyText="No stock movements for this product in the selected period." />
+            <p className="note">Sale/purchase rows open Edit/Delete in Sales/Purchases. Return rows are edited/deleted from the invoice View in the Returns tab. Opening/adjustment entries delete here with full stock and ledger reversal.</p>
           </>
         ) : (
           <EmptyState text="Select a product to see its stock ledger." />
