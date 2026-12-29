@@ -12,7 +12,6 @@ import {
   deleteProductBatchAction,
   deleteProductFlowAction,
   importProductsAction,
-  saveCategoryAction,
   saveProductAction,
   saveProductBatchAction,
   saveProductFlowAction,
@@ -82,12 +81,12 @@ function emptyProduct(): Rec {
 }
 
 export default function InventoryClient({
-  tab: initialTab, products, categories, units, priceHistory, historyProduct, historyProductId,
+  tab: initialTab, products, defaultCategoryId, units, priceHistory, historyProduct, historyProductId,
   canAdd, canEdit, canExport, seeCost,
 }: {
   tab: string;
   products: Rec[];
-  categories: Rec[];
+  defaultCategoryId: string;
   units: Rec[];
   priceHistory: Rec[];
   historyProduct: Rec | null;
@@ -103,7 +102,6 @@ export default function InventoryClient({
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const catName = (id: unknown) => s(categories.find((c) => s(c.id) === s(id))?.name) || "—";
   const unitName = (id: unknown) => s(units.find((u) => s(u.id) === s(id))?.name) || "—";
 
   /* ---------------- Products ---------------- */
@@ -137,17 +135,15 @@ export default function InventoryClient({
     }
   };
   const [statusFilter, setStatusFilter] = useState("active");
-  const [catFilter, setCatFilter] = useState("");
 
   const filteredProducts = useMemo(
     () =>
       products.filter((p) => {
         if (statusFilter === "active" && p.active === false) return false;
         if (statusFilter === "inactive" && p.active !== false) return false;
-        if (catFilter && s(p.category_id) !== catFilter) return false;
         return true;
       }),
-    [products, statusFilter, catFilter],
+    [products, statusFilter],
   );
 
   const openProduct = (p?: Rec) => {
@@ -307,7 +303,7 @@ export default function InventoryClient({
       code: s(form.code).trim() || undefined,
       barcode: s(form.barcode).trim() || null,
       name: s(form.name).trim(),
-      category_id: s(form.category_id),
+      category_id: s(form.category_id) || defaultCategoryId,
       subcategory_id: s(form.subcategory_id) || null,
       brand: s(form.brand).trim() || null,
       size: s(form.size).trim() || null,
@@ -339,7 +335,6 @@ export default function InventoryClient({
   const productColumns: Column<Rec>[] = [
     { key: "code", label: "Code", value: (r) => s(r.code), render: (r) => <span><b>{s(r.code)}</b>{r.barcode ? <div className="muted">{s(r.barcode)}</div> : null}</span> },
     { key: "name", label: "Product", value: (r) => s(r.name), render: (r) => <span>{s(r.name)}{r.brand ? <div className="muted">{s(r.brand)}{r.size ? ` · ${s(r.size)}` : ""}{r.colour ? ` · ${s(r.colour)}` : ""}</div> : null}</span> },
-    { key: "category", label: "Category", value: (r) => catName(r.category_id) },
     { key: "unit", label: "Base Unit", value: (r) => unitName(r.base_unit_id) },
     { key: "qty", label: "Stock", numeric: true, value: (r) => n(r.qty_on_hand), render: (r) => fmtNum(r.qty_on_hand as number) },
     ...(seeCost ? [{ key: "cost", label: "Cost", numeric: true, value: (r: Rec) => n(r.cost_price), render: (r: Rec) => fmtMoney(r.cost_price as number) } as Column<Rec>] : []),
@@ -370,9 +365,7 @@ export default function InventoryClient({
     },
   ];
 
-  /* ---------------- Categories / Units ---------------- */
-  const [catOpen, setCatOpen] = useState(false);
-  const [catForm, setCatForm] = useState<Rec>({ id: "", name: "", parent_id: "", active: true });
+  /* ---------------- Units ---------------- */
   const [unitOpen, setUnitOpen] = useState(false);
   const [unitForm, setUnitForm] = useState<Rec>({ id: "", name: "", active: true });
   const [deleteMasterTarget, setDeleteMasterTarget] = useState<{ table: "categories" | "units"; id: string; name: string; label: string } | null>(null);
@@ -407,18 +400,6 @@ export default function InventoryClient({
     />
   );
 
-  const submitCategory = async () => {
-    setBusy(true); setError(null);
-    const res = (await saveCategoryAction({
-      id: s(catForm.id) || undefined,
-      name: s(catForm.name).trim(),
-      parent_id: s(catForm.parent_id) || null,
-      active: catForm.active !== false,
-    })) as unknown as ActionResult;
-    setBusy(false);
-    if (res.ok) { toast("Category saved."); setCatOpen(false); router.refresh(); }
-    else setError(errText(res, "Could not save the category."));
-  };
 
   const submitUnit = async () => {
     setBusy(true); setError(null);
@@ -455,25 +436,22 @@ export default function InventoryClient({
   };
   const runImport = async () => {
     setBusy(true); setError(null);
-    // Map spreadsheet rows to ProductInput: resolve category/unit names to ids.
-    const catByName = new Map(categories.map((c) => [s(c.name).trim().toLowerCase(), s(c.id)]));
+    // Map spreadsheet rows to ProductInput: resolve unit names to ids.
     const unitByName = new Map(units.map((u) => [s(u.name).trim().toLowerCase(), s(u.id)]));
     const localErrors: string[] = [];
     const payload: Rec[] = [];
     importRows.forEach((r, i) => {
       const rowNo = i + 2; // header is row 1
       const name = s(r.name).trim();
-      const catId = catByName.get(s(r.category ?? r.category_name).trim().toLowerCase()) ?? "";
       const unitId = unitByName.get(s(r.base_unit ?? r.unit).trim().toLowerCase()) ?? "";
       if (!name) { localErrors.push(`Row ${rowNo}: name is missing.`); return; }
-      if (!catId) { localErrors.push(`Row ${rowNo}: category "${s(r.category)}" not found — add it in the Categories tab first.`); return; }
       if (!unitId) { localErrors.push(`Row ${rowNo}: base unit "${s(r.base_unit)}" not found — add it in the Units tab first.`); return; }
       payload.push({
         code: s(r.code).trim() || undefined,
         barcode: s(r.barcode).trim() || null,
         name,
-        category_id: catId,
-        subcategory_id: catByName.get(s(r.subcategory).trim().toLowerCase()) || null,
+        category_id: defaultCategoryId,
+        subcategory_id: null,
         brand: s(r.brand).trim() || null,
         size: s(r.size).trim() || null,
         colour: s(r.colour ?? r.color).trim() || null,
@@ -517,46 +495,6 @@ export default function InventoryClient({
       {warning && <div className="warning-box">{warning}</div>}
     </>
   );
-
-  if (tab === "categories") {
-    const cols: Column<Rec>[] = [
-      { key: "name", label: "Category", value: (r) => s(r.name) },
-      { key: "parent", label: "Parent", value: (r) => (r.parent_id ? catName(r.parent_id) : "—") },
-      { key: "products", label: "Products", numeric: true, value: (r) => products.filter((p) => s(p.category_id) === s(r.id) || s(p.subcategory_id) === s(r.id)).length },
-      { key: "status", label: "Status", value: (r) => (r.active === false ? "inactive" : "active"), render: (r) => <StatusBadge status={r.active === false ? "inactive" : "active"} /> },
-      { key: "actions", label: "Actions", sortable: false, render: (r) => canEdit ? (
-        <span className="row-actions">
-          <button type="button" className="btn btn-small" onClick={() => { setCatForm({ ...r, parent_id: s(r.parent_id) }); setCatOpen(true); }}>Edit</button>
-          <button type="button" className="btn btn-small btn-danger" disabled={opBusy("delete-master")} onClick={() => setDeleteMasterTarget({ table: "categories", id: s(r.id), name: s(r.name), label: "Category" })}>Delete</button>
-        </span>
-      ) : null },
-    ];
-    return (
-      <div className="card">
-        {banners}
-        <div className="toolbar">
-          <h2 style={{ margin: 0 }}>Categories</h2>
-          <div className="spacer">{canAdd && <button type="button" className="btn btn-primary" onClick={() => { setCatForm({ id: "", name: "", parent_id: "", active: true }); setCatOpen(true); }}>+ Add Category</button>}</div>
-        </div>
-        <DataTable rows={categories} columns={cols} exportName="categories" canExport={canExport} emptyText="No categories yet." />
-        <Modal open={catOpen} onClose={() => setCatOpen(false)} title={s(catForm.id) ? "Edit Category" : "Add Category"}>
-          <FormField label="Name" required><input value={s(catForm.name)} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} required /></FormField>
-          <FormField label="Parent category (optional)">
-            <select value={s(catForm.parent_id)} onChange={(e) => setCatForm({ ...catForm, parent_id: e.target.value })}>
-              <option value="">None (top level)</option>
-              {categories.filter((c) => !c.parent_id && s(c.id) !== s(catForm.id)).map((c) => <option key={s(c.id)} value={s(c.id)}>{s(c.name)}</option>)}
-            </select>
-          </FormField>
-          <label className="check-row"><input type="checkbox" checked={catForm.active !== false} onChange={(e) => setCatForm({ ...catForm, active: e.target.checked })} /> Active</label>
-          <div className="modal-foot">
-            <button type="button" className="btn" onClick={() => setCatOpen(false)}>Cancel</button>
-            <button type="button" className="btn btn-primary" disabled={busy || !s(catForm.name).trim()} onClick={submitCategory}>{busy ? "Saving…" : "Save Category"}</button>
-          </div>
-        </Modal>
-        {deleteMasterDialog}
-      </div>
-    );
-  }
 
   if (tab === "units") {
     const cols: Column<Rec>[] = [
@@ -680,7 +618,7 @@ export default function InventoryClient({
         {banners}
         <h2>Import Products from Excel</h2>
         <p className="note">
-          First row must be headers. Recognised columns: code, barcode, name, category, brand, size, colour,
+          First row must be headers. Recognised columns: code, barcode, name, brand, size, colour,
           base_unit, cost_price, price_retail, price_wholesale, price_dealer, min_price, reorder_level, max_level.
         </p>
         <div className="field">
@@ -733,10 +671,6 @@ export default function InventoryClient({
               <option value="all">All</option>
               <option value="inactive">Inactive</option>
             </select>
-            <select className="inp" style={{ width: "auto" }} value={catFilter} onChange={(e) => setCatFilter(e.target.value)} aria-label="Category filter">
-              <option value="">All categories</option>
-              {categories.map((c) => <option key={s(c.id)} value={s(c.id)}>{s(c.name)}</option>)}
-            </select>
           </>
         }
       />
@@ -756,18 +690,6 @@ export default function InventoryClient({
           <FormField label="Item Code" hint="Leave blank to auto-generate; must be unique"><input value={f("code")} onChange={(e) => set("code", e.target.value)} /></FormField>
           <FormField label="Barcode / SKU"><input value={f("barcode")} onChange={(e) => set("barcode", e.target.value)} /></FormField>
           <FormField label="Product Name" required><input value={f("name")} onChange={(e) => set("name", e.target.value)} /></FormField>
-          <FormField label="Category" required>
-            <select value={f("category_id")} onChange={(e) => set("category_id", e.target.value)}>
-              <option value="">Select category</option>
-              {categories.filter((c) => !c.parent_id).map((c) => <option key={s(c.id)} value={s(c.id)}>{s(c.name)}</option>)}
-            </select>
-          </FormField>
-          <FormField label="Sub-Category">
-            <select value={f("subcategory_id")} onChange={(e) => set("subcategory_id", e.target.value)}>
-              <option value="">None</option>
-              {categories.filter((c) => c.parent_id && s(c.parent_id) === f("category_id")).map((c) => <option key={s(c.id)} value={s(c.id)}>{s(c.name)}</option>)}
-            </select>
-          </FormField>
           <FormField label="Base Unit" required>
             <select value={f("base_unit_id")} onChange={(e) => set("base_unit_id", e.target.value)}>
               <option value="">Select base unit</option>
@@ -1016,7 +938,7 @@ export default function InventoryClient({
         <label className="check-row"><input type="checkbox" checked={form.active !== false} onChange={(e) => set("active", e.target.checked)} /> Active</label>
         <div className="modal-foot">
           <button type="button" className="btn" onClick={() => setProdOpen(false)}>Cancel</button>
-          <button type="button" className="btn btn-primary" disabled={busy || !f("name").trim() || !f("category_id") || !f("base_unit_id")} onClick={() => submitProduct(false)}>
+          <button type="button" className="btn btn-primary" disabled={busy || !f("name").trim() || !f("base_unit_id")} onClick={() => submitProduct(false)}>
             {busy ? "Saving…" : "Save Product"}
           </button>
         </div>

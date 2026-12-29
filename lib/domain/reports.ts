@@ -1408,7 +1408,7 @@ export function moduleReports(
     }
     const rows = summary.rows.map((r) => ({
       id: r.product.id, code: r.product.code, name: r.product.name,
-      category: r.category_name, active: r.product.active ? "active" : "inactive",
+      active: r.product.active ? "active" : "inactive",
       qty_in: inBy.get(r.product.id) ?? 0, qty_out: outBy.get(r.product.id) ?? 0,
       qty_on_hand: r.qty_on_hand, reorder_level: r.product.reorder_level,
       avg_cost: r.avg_cost, value: r.value, status: r.status,
@@ -1436,7 +1436,6 @@ export function moduleReports(
           columns: [
             { key: "code", label: "Code" },
             { key: "name", label: "Product" },
-            { key: "category", label: "Category" },
             { key: "qty_in", label: "In (period)", numeric: true },
             { key: "qty_out", label: "Out (period)", numeric: true },
             { key: "qty_on_hand", label: "Qty on Hand", numeric: true },

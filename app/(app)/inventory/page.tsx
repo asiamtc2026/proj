@@ -49,7 +49,6 @@ export default async function InventoryPage({
 
   const tabs = [
     { key: "products", label: "Products" },
-    { key: "categories", label: "Categories" },
     { key: "units", label: "Units" },
     { key: "history", label: "Price History" },
     { key: "labels", label: "Barcode Labels" },
@@ -65,7 +64,7 @@ export default async function InventoryPage({
       <InventoryClient
         tab={tab}
         products={products as never}
-        categories={categories as never}
+        defaultCategoryId={String((categories[0] as {id?:unknown}|undefined)?.id ?? "")}
         units={units as never}
         priceHistory={priceHistory as never}
         historyProduct={historyProduct as never}

@@ -29,7 +29,6 @@ export default function SalesClient(props: {
   sales: Rec[];
   parties: Rec[];
   products: Rec[];
-  categories?: Rec[];
   salesmen: Rec[];
   banks: Rec[];
   units: Rec[];
@@ -100,7 +99,6 @@ export default function SalesClient(props: {
       qty_on_hand: n(p.qty_on_hand), price_retail: n(p.price_retail), price_wholesale: n(p.price_wholesale),
       price_dealer: n(p.price_dealer), cost_price: n(p.cost_price), min_price: n(p.min_price),
       base_unit_id: s(p.base_unit_id),
-      category_id: s(p.category_id) || undefined, category_name: s(p.category_name) || undefined,
       flows: Array.isArray(p.flows) ? (p.flows as Rec[]).map((f) => ({
         id: s(f.id), name: s(f.name), active: f.active !== false,
         batches: Array.isArray(f.batches) ? (f.batches as Rec[]).map((b) => ({
@@ -350,7 +348,6 @@ export default function SalesClient(props: {
       <Modal open={newOpen} onClose={() => setNewOpen(false)} title="New Sale Invoice" size="full">
         <InvoiceEditor
           mode="sale"
-          categories={(props.categories ?? []).map((c) => ({ id: s(c.id), name: s(c.name) }))}
           parties={customers}
           products={productOptions}
           units={unitList}

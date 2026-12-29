@@ -191,7 +191,7 @@ export interface ProductInput {
   code?: string;
   barcode?: string | null;
   name: string;
-  category_id: string;
+  category_id?: string;
   subcategory_id?: string | null;
   brand?: string | null;
   size?: string | null;
@@ -235,7 +235,18 @@ function recordPriceChange(
 export function saveProduct(db: Db, user: SessionUser, input: ProductInput): Product {
   assertCan(user, "inventory", input.id ? "edit" : "add");
   if (!input.name?.trim()) fail("Product name is required.");
-  if (!db.categories.some((c) => c.id === input.category_id)) fail("Category not found.");
+  // Category is no longer part of the product flow (Product -> Flow ->
+  // Batch). Keep the column for data compatibility: existing products keep
+  // theirs, new ones fall back to a hidden "General" category.
+  if (input.category_id && !db.categories.some((c) => c.id === input.category_id)) fail("Category not found.");
+  if (!input.category_id && !input.id) {
+    let general = db.categories.find((c) => c.name.trim().toLowerCase() === "general" && !c.parent_id);
+    if (!general) {
+      general = { id: newId(), name: "General", parent_id: null, active: true };
+      db.categories.push(general);
+    }
+    input = { ...input, category_id: general.id };
+  }
   if (!db.units.some((u) => u.id === input.base_unit_id)) fail("Base unit not found.");
   for (const u of input.units ?? []) {
     if (!Number.isInteger(u.factor) || u.factor < 1)
@@ -257,7 +268,7 @@ export function saveProduct(db: Db, user: SessionUser, input: ProductInput): Pro
     const old = { ...product };
     product.barcode = input.barcode ?? product.barcode;
     product.name = input.name.trim();
-    product.category_id = input.category_id;
+    if (input.category_id) product.category_id = input.category_id;
     product.subcategory_id = input.subcategory_id ?? null;
     product.brand = input.brand ?? null;
     product.size = input.size ?? null;
@@ -306,7 +317,7 @@ export function saveProduct(db: Db, user: SessionUser, input: ProductInput): Pro
     code: finalCode,
     barcode: input.barcode ?? null,
     name: input.name.trim(),
-    category_id: input.category_id,
+    category_id: input.category_id as string,
     subcategory_id: input.subcategory_id ?? null,
     brand: input.brand ?? null,
     size: input.size ?? null,
@@ -557,8 +568,27 @@ function resolveFlowBatch(
     if (flow.product_id !== product.id) fail(`Flow ${flow.name} does not belong to ${product.name}.`);
     if (!flow.active) fail(`Flow ${flow.name} is inactive.`);
   }
+  // Purchase inline create: a product with no flow (e.g. UFMC WN-111) must
+  // not get stuck on "Select flow first". Typing a batch (and optionally a
+  // flow name) creates/reuses the flow here; leaving both blank saves the
+  // purchase with no flow/batch at all.
+  if (mode === "purchase" && !flow && (batchNo || line.flow_name?.trim())) {
+    const flowName = line.flow_name?.trim() || "General";
+    flow = db.product_flows.find(
+      (f) => f.product_id === product.id && f.name.toLowerCase() === flowName.toLowerCase(),
+    );
+    if (flow && !flow.active) flow.active = true;
+    if (!flow) {
+      flow = {
+        id: newId(), product_id: product.id, name: flowName,
+        active: true, created_at: nowISO(),
+      };
+      db.product_flows.push(flow);
+    }
+    flowId = flow.id;
+  }
   if (!batch && batchNo) {
-    if (!flow) fail(`Select a flow before entering batch ${batchNo} for ${product.name}.`);
+    if (!flow) fail(`Batch ${batchNo} does not exist for ${product.name}. Select an existing batch, or leave batch blank to save without a flow.`);
     batch = db.product_batches.find(
       (b) => b.flow_id === flow!.id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
     );

@@ -8,9 +8,9 @@ import { fmtDate, fmtMoney, fmtNum, round2, todayISO } from "./format";
 import { errText, type ActionResult } from "./contract";
 
 export interface EditorLine {
-  category_id: string;
   product_id: string;
   flow_id: string;
+  flow_name: string;
   batch_id: string;
   batch_no: string;
   expiry_date: string;
@@ -26,7 +26,6 @@ export interface InvoiceEditorProps {
   mode: "sale" | "purchase";
   parties: PartyOption[];
   products: ProductOption[];
-  categories?: { id: string; name: string }[];
   units: { id: string; name: string }[];
   salesmen?: { id: string; name: string }[];
   banks: BankOption[];
@@ -40,10 +39,10 @@ export interface InvoiceEditorProps {
   onSaved: (result: ActionResult) => void;
 }
 
-const emptyLine = (): EditorLine => ({ category_id: "", product_id: "", flow_id: "", batch_id: "", batch_no: "", expiry_date: "", qty: "1", bonus_qty: "0", unit_id: "", rate: "", discount_pct: "0", trade_offer: "0" });
+const emptyLine = (): EditorLine => ({ product_id: "", flow_id: "", flow_name: "", batch_id: "", batch_no: "", expiry_date: "", qty: "1", bonus_qty: "0", unit_id: "", rate: "", discount_pct: "0", trade_offer: "0" });
 
 export default function InvoiceEditor(props: InvoiceEditorProps) {
-  const { mode, parties, products, categories = [], units, salesmen = [], banks, gstEnabled, gstRate, rateEdit, seeCost } = props;
+  const { mode, parties, products, units, salesmen = [], banks, gstEnabled, gstRate, rateEdit, seeCost } = props;
   const isSale = mode === "sale";
 
   const [date, setDate] = useState(todayISO());
@@ -97,10 +96,6 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
   const showPayment = !isSale || Boolean(party?.is_walkin);
   const unitName = (id: string) => units.find((u) => u.id === id)?.name ?? "";
   const productOf = (id: string) => products.find((p) => p.id === id);
-  // Categories from the page; fall back to whatever the products carry.
-  const allCategories = categories.length > 0
-    ? categories
-    : [...new Map(products.filter((p) => p.category_id).map((p) => [p.category_id as string, { id: p.category_id as string, name: p.category_name || (p.category_id as string) }])).values()];
   const flowsOf = (p?: ProductOption) => (p?.flows ?? []).filter((f) => f.active !== false);
   const flowOf = (l: EditorLine) => flowsOf(productOf(l.product_id)).find((f) => f.id === l.flow_id);
   const batchesOf = (l: EditorLine) => (flowOf(l)?.batches ?? []).filter((b) => b.active !== false);
@@ -189,21 +184,15 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
     setLines(lines.map((l, li) => (li === i ? { ...l, ...patch } : l)));
 
   const pickProduct = (i: number, id: string, p?: ProductOption) => {
-    if (!p) { setLine(i, { product_id: id, flow_id: "", batch_id: "", batch_no: "", expiry_date: "" }); return; }
+    if (!p) { setLine(i, { product_id: id, flow_id: "", flow_name: "", batch_id: "", batch_no: "", expiry_date: "" }); return; }
     const baseUnit = p.base_unit_id ?? "";
     const basePrice = isSale ? priceForLevel(p, party?.price_level) : p.cost_price ?? 0;
     setLine(i, {
       product_id: id,
-      category_id: p.category_id ?? lines[i].category_id,
-      flow_id: "", batch_id: "", batch_no: "", expiry_date: "",
+      flow_id: "", flow_name: "", batch_id: "", batch_no: "", expiry_date: "",
       unit_id: baseUnit, rate: String(basePrice),
     });
   };
-
-  // Category first: choosing one filters the product picker to that
-  // category and clears product/flow/batch on the line.
-  const changeCategory = (i: number, categoryId: string) =>
-    setLine(i, { category_id: categoryId, product_id: "", flow_id: "", batch_id: "", batch_no: "", expiry_date: "", unit_id: "", rate: "" });
 
   const changeFlow = (i: number, flowId: string) =>
     setLine(i, { flow_id: flowId, batch_id: "", batch_no: "", expiry_date: "" });
@@ -246,6 +235,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         .map((l) => ({
           product_id: l.product_id,
           flow_id: l.flow_id || null,
+          flow_name: !isSale && !l.flow_id ? l.flow_name.trim() || undefined : undefined,
           batch_id: l.batch_id || null,
           batch_no: l.batch_no.trim() || undefined,
           expiry_date: l.expiry_date || undefined,
@@ -407,10 +397,9 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
 
       <div className="form-section">Items</div>
       <div className="line-editor">
-        <table style={{ minWidth: isSale ? 1180 : 1400 }}>
+        <table style={{ minWidth: isSale ? 1030 : 1250 }}>
           <thead>
             <tr>
-              <th style={{ minWidth: 150 }}>Category</th>
               <th style={{ minWidth: 260 }}>Product</th>
               <th style={{ minWidth: 140 }}>Flow</th>
               <th style={{ minWidth: 200 }}>Batch</th>
@@ -435,17 +424,10 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               const batch = batchOf(l);
               const have = batch?.qty_on_hand ?? p?.qty_on_hand ?? 0;
               const short = isSale && p && needBase > have;
-              const lineProducts = l.category_id ? products.filter((x) => x.category_id === l.category_id) : products;
               return (
                 <tr key={i}>
                   <td>
-                    <select tabIndex={-1} value={l.category_id} onChange={(e) => changeCategory(i, e.target.value)} aria-label="Category">
-                      <option value="">All Categories</option>
-                      {allCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                  </td>
-                  <td>
-                    <ProductPicker products={lineProducts} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} inputRef={(el) => { productRefs.current[i] = el; }} onPicked={() => focusSoon(qtyRefs.current[i], true)} />
+                    <ProductPicker products={products} value={l.product_id} onChange={(id, prod) => pickProduct(i, id, prod)} priceLevel={party?.price_level} showCost={seeCost} inputRef={(el) => { productRefs.current[i] = el; }} onPicked={() => focusSoon(qtyRefs.current[i], true)} />
                     {p && (
                       <div className="stock-note" style={short ? { color: "var(--red)", fontWeight: 700 } : undefined}>
                         Stock: {fmtNum(p.qty_on_hand ?? 0)}
@@ -454,32 +436,45 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
                         {seeCost && p.cost_price !== undefined ? ` · Cost ${fmtMoney(p.cost_price)}` : ""}
                       </div>
                     )}
-                    {l.category_id && lineProducts.length === 0 && (
-                      <div className="stock-note">No products in this category.</div>
-                    )}
                   </td>
                   <td>
                     <select tabIndex={-1} value={l.flow_id} onChange={(e) => changeFlow(i, e.target.value)} disabled={!p || flows.length === 0} aria-label="Flow">
                       <option value="">{!p ? "Select product first" : flows.length === 0 ? "No flow" : "Select flow"}</option>
                       {flows.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </select>
-                    {p && flows.length === 0 && <div className="stock-note">No flow for this product.</div>}
+                    {p && flows.length === 0 && (
+                      <div className="stock-note">
+                        {isSale
+                          ? "No flow for this product — sale will save without flow/batch."
+                          : "No flow for this product — purchase will save without flow/batch, or type a flow + batch to create them."}
+                      </div>
+                    )}
+                    {!isSale && p && !l.flow_id && (
+                      <input
+                        tabIndex={-1}
+                        value={l.flow_name}
+                        onChange={(e) => setLine(i, { flow_name: e.target.value })}
+                        placeholder="Or type new flow name"
+                        aria-label="New flow name"
+                        style={{ marginTop: 6 }}
+                      />
+                    )}
                   </td>
                   <td>
                     <select tabIndex={-1} value={l.batch_id} onChange={(e) => changeBatch(i, e.target.value)} disabled={!l.flow_id} aria-label="Batch">
-                      <option value="">{!l.flow_id ? "Select flow first" : batches.length === 0 ? "No batches" : "Select batch"}</option>
+                      <option value="">{!p ? "Select product first" : !l.flow_id ? (flows.length === 0 ? "No batch needed" : "Select flow, or type batch below") : batches.length === 0 ? "No batches" : "Select batch"}</option>
                       {batches.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.batch_no}{b.expiry_date ? ` · Exp ${fmtDate(b.expiry_date)}` : ""}{b.qty_on_hand !== undefined ? ` · Qty ${fmtNum(b.qty_on_hand)}` : ""}
                         </option>
                       ))}
                     </select>
-                    {!isSale && l.flow_id && !l.batch_id && (
+                    {!isSale && p && !l.batch_id && (
                       <input
                         tabIndex={-1}
                         value={l.batch_no}
                         onChange={(e) => setLine(i, { batch_no: e.target.value })}
-                        placeholder="Or type new batch no."
+                        placeholder="Or type batch no. (optional)"
                         aria-label="New batch number"
                         style={{ marginTop: 6 }}
                       />

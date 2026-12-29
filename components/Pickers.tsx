@@ -144,8 +144,6 @@ export interface ProductOption {
   id: string;
   name: string;
   code?: string;
-  category_id?: string;
-  category_name?: string;
   flows?: FlowOption[];
   barcode?: string | null;
   qty_on_hand?: number;
@@ -225,7 +223,7 @@ export function ProductPicker({
             >
               {p.name}
               <span className="sub">
-                {p.code ? `${p.code} · ` : ""}{p.category_name ? `${p.category_name} · ` : ""}Stock {fmtNum(p.qty_on_hand ?? 0)} · Price {fmtMoney(priceForLevel(p, priceLevel))}
+                {p.code ? `${p.code} · ` : ""}Stock {fmtNum(p.qty_on_hand ?? 0)} · Price {fmtMoney(priceForLevel(p, priceLevel))}
                 {showCost && p.cost_price !== undefined ? ` · Cost ${fmtMoney(p.cost_price)}` : ""}
               </span>
             </button>

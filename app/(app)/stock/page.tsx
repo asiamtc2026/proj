@@ -29,7 +29,6 @@ export default async function StockPage({
   const summaryRows = (summaryRes?.rows ?? []).map((r) => ({
     ...r.product,
     product_id: r.product.id,
-    category_name: r.category_name,
     qty_on_hand: r.qty_on_hand,
     avg_cost: r.avg_cost,
     value: r.value,

@@ -765,6 +765,8 @@ export interface SaleLineInput {
   rate?: number;
   discount_pct?: number;
   flow_id?: string | null;
+  /** Purchase only: create/reuse this flow inline when no flow_id selected. */
+  flow_name?: string | null;
   batch_id?: string | null;
   batch_no?: string | null;
   expiry_date?: string | null;
