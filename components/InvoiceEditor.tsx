@@ -197,10 +197,23 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
   const changeFlow = (i: number, flowId: string) =>
     setLine(i, { flow_id: flowId, batch_id: "", batch_no: "", expiry_date: "" });
 
-  const changeBatch = (i: number, batchId: string) => {
-    const batch = batchesOf(lines[i]).find((b) => b.id === batchId);
-    if (!batch) { setLine(i, { batch_id: "", batch_no: "", expiry_date: "" }); return; }
-    setLine(i, { batch_id: batch.id, batch_no: batch.batch_no, expiry_date: batch.expiry_date ?? "" });
+  // Batch is typed by hand (client order): the field is a free-text input
+  // with existing batches as suggestions. Typing an existing batch name
+  // links that batch (and its flow) automatically; typing a new name on a
+  // purchase creates it on save; on a sale the typed name is kept on the
+  // line. Saving never waits for a dropdown selection.
+  const changeBatchText = (i: number, text: string) => {
+    if (text.trim()) setError(null);
+    const l = lines[i];
+    const p = productOf(l.product_id);
+    const all = flowsOf(p).flatMap((f) => (f.batches ?? []).filter((b) => b.active !== false).map((b) => ({ ...b, flow_id: f.id })));
+    const named = all.filter((b) => b.batch_no.toLowerCase() === text.trim().toLowerCase());
+    const match = named.find((b) => l.flow_id && b.flow_id === l.flow_id) ?? named[0];
+    if (match) {
+      setLine(i, { batch_no: text, batch_id: match.id, flow_id: match.flow_id, flow_name: "", expiry_date: match.expiry_date ?? l.expiry_date });
+    } else {
+      setLine(i, { batch_no: text, batch_id: "" });
+    }
   };
 
   const advanceFromRate = (i: number) => {
@@ -235,7 +248,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
         .map((l) => ({
           product_id: l.product_id,
           flow_id: l.flow_id || null,
-          flow_name: !isSale && !l.flow_id ? l.flow_name.trim() || undefined : undefined,
+          flow_name: !l.flow_id ? l.flow_name.trim() || undefined : undefined,
           batch_id: l.batch_id || null,
           batch_no: l.batch_no.trim() || undefined,
           expiry_date: l.expiry_date || undefined,
@@ -285,6 +298,8 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
     setError(null);
     if (!partyId) { setError(isSale ? "Select a customer." : "Select a supplier."); return; }
     if (!lines.some((l) => l.product_id && Number(l.qty) > 0)) { setError("Add at least one item line."); return; }
+    const noBatch = lines.find((l) => l.product_id && Number(l.qty) > 0 && !l.batch_no.trim());
+    if (noBatch) { setError(`Batch number is required for ${productOf(noBatch.product_id)?.name ?? "every item"}. Type the batch number in the Batch column — bina batch invoice save nahi hogi.`); return; }
     if (walkinWarning) { setError(walkinWarning); return; }
     if (Number(paidBank) > 0 && !bankAccountId) { setError("Select the bank account for the bank payment."); return; }
     if (useCheque && (!cheque.cheque_no.trim() || !cheque.bank.trim() || !(Number(cheque.amount) > 0))) {
@@ -402,7 +417,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
             <tr>
               <th style={{ minWidth: 260 }}>Product</th>
               <th style={{ minWidth: 140 }}>Flow</th>
-              <th style={{ minWidth: 200 }}>Batch</th>
+              <th style={{ minWidth: 200 }}>Batch *</th>
               {!isSale && <th style={{ minWidth: 140 }}>Expiry Date</th>}
               <th>Unit</th>
               <th>Qty</th>
@@ -420,7 +435,6 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
               const row = computed.rows[i];
               const needBase = row?.qtyBase ?? 0;
               const flows = flowsOf(p);
-              const batches = batchesOf(l);
               const batch = batchOf(l);
               const have = batch?.qty_on_hand ?? p?.qty_on_hand ?? 0;
               const short = isSale && p && needBase > have;
@@ -431,27 +445,26 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
                     {p && (
                       <div className="stock-note" style={short ? { color: "var(--red)", fontWeight: 700 } : undefined}>
                         Stock: {fmtNum(p.qty_on_hand ?? 0)}
-                        {batch ? ` · Batch qty: ${fmtNum(batch.qty_on_hand ?? 0)}` : ""}
+                        {batch ? ` · Batch ${batch.batch_no} qty: ${fmtNum(batch.qty_on_hand ?? 0)} ${unitName(p.base_unit_id ?? "")}` : ""}
                         {needBase ? ` · This line: ${fmtNum(needBase)} base` : ""}
                         {seeCost && p.cost_price !== undefined ? ` · Cost ${fmtMoney(p.cost_price)}` : ""}
                       </div>
                     )}
                   </td>
                   <td>
-                    <select tabIndex={-1} value={l.flow_id} onChange={(e) => changeFlow(i, e.target.value)} disabled={!p || flows.length === 0} aria-label="Flow">
-                      <option value="">{!p ? "Select product first" : flows.length === 0 ? "No flow" : "Select flow"}</option>
+                    <select value={l.flow_id} onChange={(e) => changeFlow(i, e.target.value)} disabled={!p || flows.length === 0} aria-label="Flow">
+                      <option value="">{!p ? "Select product first" : flows.length === 0 ? "No flow" : "Select flow (optional)"}</option>
                       {flows.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </select>
                     {p && flows.length === 0 && (
                       <div className="stock-note">
                         {isSale
-                          ? "No flow for this product — sale will save without flow/batch."
-                          : "No flow for this product — purchase will save without flow/batch, or type a flow + batch to create them."}
+                          ? "No flow yet — batch is required; it must exist in inventory from a purchase."
+                          : "No flow yet — type the batch number, flow + batch will be created on save."}
                       </div>
                     )}
-                    {!isSale && p && !l.flow_id && (
+                    {p && !l.flow_id && (
                       <input
-                        tabIndex={-1}
                         value={l.flow_name}
                         onChange={(e) => setLine(i, { flow_name: e.target.value })}
                         placeholder="Or type new flow name"
@@ -461,29 +474,29 @@ export default function InvoiceEditor(props: InvoiceEditorProps) {
                     )}
                   </td>
                   <td>
-                    <select tabIndex={-1} value={l.batch_id} onChange={(e) => changeBatch(i, e.target.value)} disabled={!l.flow_id} aria-label="Batch">
-                      <option value="">{!p ? "Select product first" : !l.flow_id ? (flows.length === 0 ? "No batch needed" : "Select flow, or type batch below") : batches.length === 0 ? "No batches" : "Select batch"}</option>
-                      {batches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.batch_no}{b.expiry_date ? ` · Exp ${fmtDate(b.expiry_date)}` : ""}{b.qty_on_hand !== undefined ? ` · Qty ${fmtNum(b.qty_on_hand)}` : ""}
-                        </option>
-                      ))}
-                    </select>
-                    {!isSale && p && !l.batch_id && (
-                      <input
-                        tabIndex={-1}
-                        value={l.batch_no}
-                        onChange={(e) => setLine(i, { batch_no: e.target.value })}
-                        placeholder="Or type batch no. (optional)"
-                        aria-label="New batch number"
-                        style={{ marginTop: 6 }}
-                      />
-                    )}
-                    {batch && (
+                    <input
+                      value={l.batch_no}
+                      onChange={(e) => changeBatchText(i, e.target.value)}
+                      disabled={!p}
+                      placeholder={!p ? "Select product first" : "Type batch no. (required)"}
+                      aria-label="Batch number"
+                      list={`batch-options-${i}`}
+                      autoComplete="off"
+                    />
+                    <datalist id={`batch-options-${i}`}>
+                      {flows.flatMap((f) => (f.batches ?? []).filter((b) => b.active !== false).map((b) => (
+                        <option key={b.id} value={b.batch_no} label={`${f.name}${b.expiry_date ? ` · Exp ${fmtDate(b.expiry_date)}` : ""}${b.qty_on_hand !== undefined ? ` · Qty ${fmtNum(b.qty_on_hand)}` : ""}`} />
+                      )))}
+                    </datalist>
+                    {batch ? (
                       <div className="stock-note">
-                        Batch qty: {fmtNum(batch.qty_on_hand ?? 0)}{batch.expiry_date ? ` · Exp ${fmtDate(batch.expiry_date)}` : ""}
+                        Batch {batch.batch_no} qty: {fmtNum(batch.qty_on_hand ?? 0)} {p ? unitName(p.base_unit_id ?? "") : ""}{isSale && needBase ? ` · After sale: ${fmtNum((batch.qty_on_hand ?? 0) - needBase)}` : ""}{batch.expiry_date ? ` · Exp ${fmtDate(batch.expiry_date)}` : ""}
                       </div>
-                    )}
+                    ) : p && l.batch_no.trim() ? (
+                      <div className="stock-note">
+                        {isSale ? "Ye batch inventory mein nahi hai — pehle purchase mein add karo." : "New batch will be created on save and show in Inventory."}
+                      </div>
+                    ) : null}
                   </td>
                   {!isSale && (
                     <td><input tabIndex={-1} type="date" value={l.expiry_date} onChange={(e) => setLine(i, { expiry_date: e.target.value })} aria-label="Expiry date" /></td>

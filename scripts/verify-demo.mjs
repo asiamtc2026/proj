@@ -150,7 +150,7 @@ async function main() {
       date: "2026-12-02",
       party_id: supplier.id,
       supplier_bill_no: "KB-1001",
-      lines: [{ product_id: dinner.id, qty: 20, unit_id: carton.id, rate: 14400 }],
+      lines: [{ product_id: dinner.id, qty: 20, unit_id: carton.id, rate: 14400 , batch_no: "DEMO-B1" }],
       paid_cash: 200000,
     });
     check("PI number", pi.invoice.number, "PI-0001");
@@ -166,7 +166,7 @@ async function main() {
       date: "2026-12-03",
       party_id: dealerB.id,
       salesman_id: s1.id,
-      lines: [{ product_id: dinner.id, qty: 2000, unit_id: piece.id }],
+      lines: [{ product_id: dinner.id, qty: 2000, unit_id: piece.id , batch_no: "DEMO-B1" }],
       paid_cash: 40000,
     });
     check("SI-0001 number", si1.invoice.number, "SI-0001");
@@ -182,7 +182,7 @@ async function main() {
     const si2 = await store.createSale(admin, {
       date: "2026-12-04",
       party_id: walkin.id,
-      lines: [{ product_id: dinner.id, qty: 300, unit_id: piece.id }],
+      lines: [{ product_id: dinner.id, qty: 300, unit_id: piece.id , batch_no: "DEMO-B1" }],
       paid_cash: 45000,
     });
     check("SI-0002 grand total (retail)", si2.invoice.grand_total, 45000);
@@ -307,7 +307,7 @@ async function main() {
     const dozenSale = await store.createSale(admin, {
       date: "2026-12-13",
       party_id: city.id,
-      lines: [{ product_id: dinner.id, qty: 2, unit_id: dozen.id }],
+      lines: [{ product_id: dinner.id, qty: 2, unit_id: dozen.id , batch_no: "DEMO-B1" }],
       paid_cash: 3240,
     });
     const dozenDetail = await store.getSale(admin, dozenSale.invoice.id);
@@ -321,7 +321,7 @@ async function main() {
         date: "2026-12-14",
         party_id: dealerB.id,
         salesman_id: s1.id,
-        lines: [{ product_id: dinner.id, qty: 700, unit_id: piece.id }],
+        lines: [{ product_id: dinner.id, qty: 700, unit_id: piece.id , batch_no: "DEMO-B1" }],
       }), "credit_limit_blocked");
     st = await stockOf(dinner.id);
     check("Credit-blocked sale changed no stock", st.qty, 756);
@@ -330,7 +330,7 @@ async function main() {
       store.createSale(admin, {
         date: "2026-12-14",
         party_id: walkin.id,
-        lines: [{ product_id: dinner.id, qty: 10000, unit_id: piece.id }],
+        lines: [{ product_id: dinner.id, qty: 10000, unit_id: piece.id , batch_no: "DEMO-B1" }],
         paid_cash: 1500000,
       }), "negative_stock");
 
@@ -339,7 +339,7 @@ async function main() {
         date: "2026-12-14",
         party_id: city.id,
         salesman_id: s1.id,
-        lines: [{ product_id: dinner.id, qty: 10, unit_id: piece.id, discount_pct: 10 }],
+        lines: [{ product_id: dinner.id, qty: 10, unit_id: piece.id, discount_pct: 10 , batch_no: "DEMO-B1" }],
         paid_cash: 1215,
       }), "discount_limit");
 
@@ -348,13 +348,13 @@ async function main() {
         date: "2026-12-15",
         party_id: supplier.id,
         supplier_bill_no: "KB-1001",
-        lines: [{ product_id: dinner.id, qty: 1, unit_id: carton.id, rate: 14400 }],
+        lines: [{ product_id: dinner.id, qty: 1, unit_id: carton.id, rate: 14400 , batch_no: "DEMO-B1" }],
       }), "duplicate_bill");
     const dupPurchase = await store.createPurchase(admin, {
       date: "2026-12-15",
       party_id: supplier.id,
       supplier_bill_no: "KB-1001",
-      lines: [{ product_id: dinner.id, qty: 1, unit_id: carton.id, rate: 14400 }],
+      lines: [{ product_id: dinner.id, qty: 1, unit_id: carton.id, rate: 14400 , batch_no: "DEMO-B1" }],
       confirm_duplicate: true,
     });
     check("Duplicate confirmed: payable rises", await payable(supplier.id), 102400);

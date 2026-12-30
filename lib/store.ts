@@ -48,6 +48,7 @@ import type {
   Role,
   SaleInput,
   SaleInvoice,
+  SaleLineInput,
   SaleListRow,
   SaleReturn,
   SaleReturnInput,
@@ -1315,7 +1316,128 @@ class SupabaseStore extends BaseStore {
       differences: (result.differences as { product_id: string; system_qty: number; counted_qty: number; diff: number }[]) ?? [],
     }));
   }
-  override createSale(user: SessionUser, input: SaleInput) {
+  // Typed batch must save on live even when the newest ym_resolve_flow_batch
+  // SQL has not been run yet (the older RPC rejects a typed batch with
+  // "Select a flow before entering batch"). So resolve typed batch_no /
+  // flow_name to real flow_id/batch_id here first, through the older
+  // save_product_flow / save_product_batch RPCs, and only then post the
+  // invoice. Existing batch by name wins (any flow); purchase creates the
+  // batch inline; sale batch must already exist in inventory. Batch is
+  // compulsory: a line with no batch_id and no typed batch_no is rejected
+  // here too, so live cannot save bina batch even on the older RPC.
+  // Sequential + name-keyed cache
+  // so a slow/double submit reuses instead of duplicating.
+  private async resolveTypedBatches<T extends { lines: SaleLineInput[] }>(
+    user: SessionUser,
+    input: T,
+    mode: "sale" | "purchase",
+  ): Promise<T> {
+    for (const l of input.lines) {
+      if (!l.batch_id?.trim() && !l.batch_no?.trim())
+        throw new DomainError(
+          "Batch number is required on every line. Type the batch number in the Batch column — bina batch invoice save nahi hogi.",
+          "batch_required",
+        );
+    }
+    const needs = input.lines.some(
+      (l) => (!l.batch_id && l.batch_no?.trim()) || (!l.flow_id && l.flow_name?.trim()),
+    );
+    if (!needs) return input;
+    let db = await loadSupabaseDbFresh();
+    const flowCache = new Map<string, string>();
+    const batchCache = new Map<string, { flow_id: string; batch_id: string }>();
+    const lines: SaleLineInput[] = [];
+    for (const raw of input.lines) {
+      const l: SaleLineInput = { ...raw };
+      const batchNo = l.batch_no?.trim() || null;
+      if (!l.batch_id && batchNo) {
+        const key = `${l.product_id}|${batchNo.toLowerCase()}`;
+        const cached = batchCache.get(key);
+        if (cached) {
+          l.flow_id = cached.flow_id;
+          l.batch_id = cached.batch_id;
+        } else {
+          const named = (db.product_batches ?? []).filter(
+            (b) => b.product_id === l.product_id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
+          );
+          const existing = named.find((b) => l.flow_id && b.flow_id === l.flow_id) ?? named[0];
+          if (existing) {
+            l.flow_id = existing.flow_id;
+            l.batch_id = existing.id;
+            batchCache.set(key, { flow_id: existing.flow_id, batch_id: existing.id });
+          } else if (mode === "purchase") {
+            // Ensure flow: selected, else typed name / "General" (reuse by name).
+            let flowId = l.flow_id?.trim() || null;
+            if (!flowId) {
+              const flowName = l.flow_name?.trim() || "General";
+              const fKey = `${l.product_id}|${flowName.toLowerCase()}`;
+              flowId = flowCache.get(fKey) ?? null;
+              if (!flowId) {
+                const foundFlow = (db.product_flows ?? []).find(
+                  (f) => f.product_id === l.product_id && f.name.toLowerCase() === flowName.toLowerCase(),
+                );
+                if (foundFlow) {
+                  flowId = foundFlow.id;
+                } else {
+                  try {
+                    flowId = (await this.saveProductFlow(user, { product_id: l.product_id, name: flowName })).id;
+                  } catch {
+                    db = await loadSupabaseDbFresh();
+                    flowId = (db.product_flows ?? []).find(
+                      (f) => f.product_id === l.product_id && f.name.toLowerCase() === flowName.toLowerCase(),
+                    )?.id ?? null;
+                    if (!flowId) throw new DomainError(`Could not create flow ${flowName}. Try saving again.`);
+                  }
+                }
+                flowCache.set(fKey, flowId);
+              }
+            }
+            try {
+              const batch = await this.saveProductBatch(user, {
+                product_id: l.product_id, flow_id: flowId, batch_no: batchNo,
+                expiry_date: l.expiry_date ?? null, active: true,
+              });
+              l.flow_id = flowId;
+              l.batch_id = batch.id;
+              batchCache.set(key, { flow_id: flowId, batch_id: batch.id });
+            } catch {
+              // Slow/duplicate race: batch may already exist now — reuse it.
+              db = await loadSupabaseDbFresh();
+              const again = (db.product_batches ?? []).find(
+                (b) => b.product_id === l.product_id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
+              );
+              if (!again) throw new DomainError(`Could not save batch ${batchNo}. Try saving again.`);
+              l.flow_id = again.flow_id;
+              l.batch_id = again.id;
+              batchCache.set(key, { flow_id: again.flow_id, batch_id: again.id });
+            }
+          }
+          else if (mode === "sale") {
+            throw new DomainError(
+              `Batch ${batchNo} is not in inventory for this product. Pehle purchase mein ye batch add karo, phir sale mein use hoga.`,
+              "batch_not_found",
+            );
+          }
+        }
+      } else if (mode === "purchase" && !l.flow_id && l.flow_name?.trim()) {
+        const flowName = l.flow_name.trim();
+        const fKey = `${l.product_id}|${flowName.toLowerCase()}`;
+        let flowId = flowCache.get(fKey) ?? (db.product_flows ?? []).find(
+          (f) => f.product_id === l.product_id && f.name.toLowerCase() === flowName.toLowerCase(),
+        )?.id ?? null;
+        if (!flowId) {
+          flowId = (await this.saveProductFlow(user, { product_id: l.product_id, name: flowName })).id;
+        }
+        flowCache.set(fKey, flowId);
+        l.flow_id = flowId;
+      }
+      lines.push(l);
+    }
+    return { ...input, lines };
+  }
+
+  override async createSale(user: SessionUser, input: SaleInput) {
+    input = await this.resolveTypedBatches(user, input, "sale");
     return this.rpcEntity("process_sale", user, { ...input }, (db, result) => {
       const invoice = db.sale_invoices.find((x) => x.id === result.id);
       if (!invoice) throw new DomainError("Sale invoice not found after posting.");
@@ -1343,7 +1465,8 @@ class SupabaseStore extends BaseStore {
       return ret;
     });
   }
-  override createPurchase(user: SessionUser, input: PurchaseInput) {
+  override async createPurchase(user: SessionUser, input: PurchaseInput) {
+    input = await this.resolveTypedBatches(user, input, "purchase");
     return this.rpcEntity("process_purchase", user, { ...input }, (db, result) => {
       const invoice = db.purchase_invoices.find((x) => x.id === result.id);
       if (!invoice) throw new DomainError("Purchase invoice not found after posting.");

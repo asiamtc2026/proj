@@ -538,9 +538,15 @@ interface ResolvedFlowBatch {
 }
 
 /**
- * Validate a line's flow/batch selection against the product. On purchase,
- * a batch_no typed without a batch_id finds or creates the batch under the
- * selected flow (flow is required then); on sale the batch must exist.
+ * Batch is COMPULSORY on every purchase and sale line (client order
+ * 2026-12-30: bina batch kaam nahi chalega). A batch_no typed without a
+ * batch_id (client types the batch himself instead of picking from the
+ * dropdown) first matches an existing batch of this product by name
+ * (selected flow preferred, then any flow, so the flow does not have to
+ * be picked first). On purchase an unknown typed batch is created inline
+ * (under the selected/typed flow, or a reused "General" flow) so it shows
+ * in Inventory/Stock with its bags qty. On sale the batch must already
+ * exist in inventory — selling from it deducts that batch's qty.
  */
 function resolveFlowBatch(
   db: Db,
@@ -552,6 +558,8 @@ function resolveFlowBatch(
   let flowId = line.flow_id?.trim() || null;
   let batchId = line.batch_id?.trim() || null;
   const batchNo = line.batch_no?.trim() || null;
+  if (!batchId && !batchNo)
+    fail(`Batch number is required for ${product.name}. Type the batch number in the Batch column — bina batch invoice save nahi hogi.`, "batch_required");
   if (line.expiry_date) assertDate(line.expiry_date, "Expiry date");
   let batch: ProductBatch | undefined;
   if (batchId) {
@@ -568,11 +576,25 @@ function resolveFlowBatch(
     if (flow.product_id !== product.id) fail(`Flow ${flow.name} does not belong to ${product.name}.`);
     if (!flow.active) fail(`Flow ${flow.name} is inactive.`);
   }
+  // Typed batch: match an existing batch of this product by name first,
+  // whichever flow it sits under — the user typed the batch, he should not
+  // also have to hunt for its flow before the invoice will save.
+  if (!batch && batchNo) {
+    const named = db.product_batches.filter(
+      (b) => b.product_id === product.id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
+    );
+    batch = named.find((b) => flow && b.flow_id === flow.id) ?? named[0];
+    if (batch) {
+      batchId = batch.id;
+      flowId = batch.flow_id;
+      flow = db.product_flows.find((f) => f.id === batch!.flow_id) ?? flow;
+      if (flow && !flow.active && mode === "purchase") flow.active = true;
+    }
+  }
   // Purchase inline create: a product with no flow (e.g. UFMC WN-111) must
-  // not get stuck on "Select flow first". Typing a batch (and optionally a
-  // flow name) creates/reuses the flow here; leaving both blank saves the
-  // purchase with no flow/batch at all.
-  if (mode === "purchase" && !flow && (batchNo || line.flow_name?.trim())) {
+  // not get stuck on "Select flow first". Typing the compulsory batch (and
+  // optionally a flow name) creates/reuses the flow here.
+  if (mode === "purchase" && !batch && !flow && (batchNo || line.flow_name?.trim())) {
     const flowName = line.flow_name?.trim() || "General";
     flow = db.product_flows.find(
       (f) => f.product_id === product.id && f.name.toLowerCase() === flowName.toLowerCase(),
@@ -588,27 +610,23 @@ function resolveFlowBatch(
     flowId = flow.id;
   }
   if (!batch && batchNo) {
-    if (!flow) fail(`Batch ${batchNo} does not exist for ${product.name}. Select an existing batch, or leave batch blank to save without a flow.`);
-    batch = db.product_batches.find(
-      (b) => b.flow_id === flow!.id && b.batch_no.toLowerCase() === batchNo.toLowerCase(),
-    );
-    if (!batch) {
-      if (mode === "sale")
-        fail(`Batch ${batchNo} does not exist in flow ${flow.name} for ${product.name}. Select an existing batch.`);
-      batch = {
-        id: newId(),
-        product_id: product.id,
-        flow_id: flow.id,
-        batch_no: batchNo,
-        expiry_date: line.expiry_date ?? null,
-        active: true,
-        created_at: nowISO(),
-      };
-      db.product_batches.push(batch);
-    }
+    if (mode === "sale")
+      fail(`Batch ${batchNo} is not in inventory for ${product.name}. Pehle purchase mein ye batch add karo, phir sale mein use hoga.`, "batch_not_found");
+    if (!flow) fail(`Batch ${batchNo} could not be created for ${product.name}. Type a flow name or select a flow, then save again.`);
+    batch = {
+      id: newId(),
+      product_id: product.id,
+      flow_id: flow.id,
+      batch_no: batchNo,
+      expiry_date: line.expiry_date ?? null,
+      active: true,
+      created_at: nowISO(),
+    };
+    db.product_batches.push(batch);
     batchId = batch.id;
   }
   if (batch) {
+    if (!batch.active && mode === "purchase") batch.active = true;
     if (!batch.active) fail(`Batch ${batch.batch_no} is inactive.`);
     if (mode === "purchase" && line.expiry_date && !batch.expiry_date)
       batch.expiry_date = line.expiry_date;

@@ -675,6 +675,7 @@ function PurchaseEditEditor({
     const valid = lines.filter((l) => l.product_id && Number(l.qty) > 0);
     if (!valid.length) { setError("Add at least one item line with quantity."); return; }
     if (valid.some((l) => !l.unit_id)) { setError("Every line needs a unit."); return; }
+    if (valid.some((l) => !l.batch_no.trim())) { setError("Batch number is required on every line. Type the batch number in the Batch column — bina batch invoice save nahi hogi."); return; }
     if (paid > grand + 0.005) { setError("Paid amount exceeds the invoice total."); return; }
     if (purchaseType === "cash" && paid < grand - 0.005) { setError("Cash purchase must be paid in full."); return; }
     if ((Number(paidBank) || 0) > 0 && !bankAccountId) { setError("Select the bank account for the bank payment."); return; }
@@ -778,7 +779,7 @@ function PurchaseEditEditor({
       <div className="table-scroll">
         <table className="data-table">
           <thead>
-            <tr><th>Product</th><th>Unit</th><th>Qty</th><th>Bonus</th><th>Rate (Rs)</th><th>Disc %</th><th>Trade Offer</th><th className="num">Amount</th><th></th></tr>
+            <tr><th>Product</th><th>Batch * (type)</th><th>Unit</th><th>Qty</th><th>Bonus</th><th>Rate (Rs)</th><th>Disc %</th><th>Trade Offer</th><th className="num">Amount</th><th></th></tr>
           </thead>
           <tbody>
             {lines.map((l, i) => {
@@ -797,6 +798,7 @@ function PurchaseEditEditor({
                     </select>
                     {(l.flow_id || l.batch_no) && <div className="muted">Flow/batch kept from original{l.batch_no ? ` · Batch ${l.batch_no}` : ""}</div>}
                   </td>
+                  <td><input className="inp" style={{ maxWidth: 130 }} value={l.batch_no} onChange={(e) => setLine(i, { batch_no: e.target.value, batch_id: "", flow_id: "" })} placeholder="Type batch no." aria-label="Batch number" /></td>
                   <td>
                     <select value={l.unit_id} onChange={(e) => setLine(i, { unit_id: e.target.value })} aria-label="Unit">
                       <option value="">Unit</option>

@@ -28,9 +28,11 @@ try {
   db = await readLocalDb();
   check("product saved without category", Boolean(prod.category_id), true);
   check("product has no flow", (db.product_flows || []).filter((f) => f.product_id === prod.id).length, 0);
-  // 1. Purchase blank flow/batch saves
-  const p1 = await store.createPurchase(admin, { date: "2026-12-29", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 10, unit_id: piece.id, rate: 100 }], paid_cash: 0 });
-  check("purchase no-flow saves", Boolean(p1.invoice?.id), true);
+  // 1. Batch COMPULSORY: purchase without batch must NOT save.
+  let p1Err = "";
+  try { await store.createPurchase(admin, { date: "2026-12-29", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 10, unit_id: piece.id, rate: 100 }], paid_cash: 0 }); }
+  catch (e) { p1Err = e.message; }
+  check("purchase without batch blocked", /Batch number is required/.test(p1Err), true);
   // 2. Purchase typed batch only -> General flow + batch created inline
   const p2 = await store.createPurchase(admin, { date: "2026-12-29", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 5, unit_id: piece.id, rate: 100, batch_no: "B-1" }], paid_cash: 0 });
   db = await readLocalDb();
@@ -41,9 +43,42 @@ try {
   await store.createPurchase(admin, { date: "2026-12-29", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 5, unit_id: piece.id, rate: 100, flow_name: "Flow A", batch_no: "B-2" }], paid_cash: 0 });
   db = await readLocalDb();
   check("typed flow created", db.product_flows.some((f) => f.product_id === prod.id && f.name === "Flow A"), true);
-  // 4. Sale no flow/batch saves (stock 20, sell 3)
-  const s1 = await store.createSale(admin, { date: "2026-12-29", party_id: customer.id, lines: [{ product_id: prod.id, qty: 3, unit_id: piece.id, rate: 150 }] });
-  check("sale no-flow saves", Boolean(s1.invoice?.id), true);
+  // 4. Sale without batch must NOT save either.
+  let s1Err = "";
+  try { await store.createSale(admin, { date: "2026-12-29", party_id: customer.id, lines: [{ product_id: prod.id, qty: 3, unit_id: piece.id, rate: 150 }] }); }
+  catch (e) { s1Err = e.message; }
+  check("sale without batch blocked", /Batch number is required/.test(s1Err), true);
+  // 5. Typed batch (client types it himself, no dropdown/flow picked):
+  // purchase typed EXISTING batch reuses it, no duplicate batch row.
+  const batchesBefore = (await readLocalDb()).product_batches.filter((b) => b.product_id === prod.id).length;
+  const p4 = await store.createPurchase(admin, { date: "2026-12-30", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 5, unit_id: piece.id, rate: 100, batch_no: "b-1" }], paid_cash: 0 });
+  db = await readLocalDb();
+  check("purchase typed existing batch saves", Boolean(p4.invoice?.id), true);
+  check("typed existing batch not duplicated", db.product_batches.filter((b) => b.product_id === prod.id).length, batchesBefore);
+  check("purchase typed line batch_no", db.purchase_lines.find((l) => l.invoice_id === p4.invoice.id)?.batch_no, "B-1");
+  // 6. Purchase typed NEW batch, flow selected -> created under that flow.
+  const flowA = db.product_flows.find((f) => f.product_id === prod.id && f.name === "Flow A");
+  await store.createPurchase(admin, { date: "2026-12-30", party_id: supplier.id, lines: [{ product_id: prod.id, qty: 4, unit_id: piece.id, rate: 100, flow_id: flowA.id, batch_no: "B-9" }], paid_cash: 0 });
+  db = await readLocalDb();
+  check("typed new batch under selected flow", db.product_batches.some((b) => b.batch_no === "B-9" && b.flow_id === flowA.id), true);
+  // 7. Sale typed EXISTING batch (no flow picked) saves against that batch.
+  const s2 = await store.createSale(admin, { date: "2026-12-30", party_id: customer.id, lines: [{ product_id: prod.id, qty: 2, unit_id: piece.id, rate: 150, batch_no: "B-1" }] });
+  db = await readLocalDb();
+  check("sale typed existing batch saves", Boolean(s2.invoice?.id), true);
+  check("sale typed line batch linked", Boolean(db.sale_lines.find((l) => l.invoice_id === s2.invoice.id)?.batch_id), true);
+  // 8. Sale typed UNKNOWN batch blocked: batch pehle purchase se inventory
+  // mein ana chahiye, warna bags qty effect show nahi ho sakta.
+  let s3Err = "";
+  try { await store.createSale(admin, { date: "2026-12-30", party_id: customer.id, lines: [{ product_id: prod.id, qty: 1, unit_id: piece.id, rate: 150, batch_no: "XYZ-77" }] }); }
+  catch (e) { s3Err = e.message; }
+  check("sale unknown batch blocked", /not in inventory/.test(s3Err), true);
+  // 9. Batch qty effect: B-1 purchased 5 + 5, sold 2 => 8 bags left, and
+  // the batch is visible in inventory data (product_batches + movements).
+  db = await readLocalDb();
+  const b1 = db.product_batches.find((b) => b.product_id === prod.id && b.batch_no === "B-1");
+  const b1Qty = db.stock_movements.filter((m) => m.batch_id === b1.id).reduce((a, m) => a + m.qty_in - m.qty_out, 0);
+  check("batch B-1 qty after purchase+sale", b1Qty, 8);
+  check("batch B-9 visible in inventory", db.product_batches.some((b) => b.batch_no === "B-9"), true);
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail) process.exitCode = 1;
 } finally {
