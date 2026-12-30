@@ -79,6 +79,29 @@ export default function StockClient({
   const summaryCols: Column<Rec>[] = [
     { key: "code", label: "Code", value: (r) => s(r.code ?? prodById(s(r.product_id))?.code) },
     { key: "name", label: "Product", value: (r) => s(r.name ?? r.product_name ?? prodById(s(r.product_id))?.name), render: (r) => <Link href={`/stock?tab=ledger&product=${s(r.product_id ?? r.id)}`}>{s(r.name ?? r.product_name ?? prodById(s(r.product_id))?.name)}</Link> },
+    {
+      key: "flows", label: "Flow → Batch",
+      value: (r) => {
+        const p = prodById(s(r.product_id ?? r.id));
+        const fls = Array.isArray(p?.flows) ? (p.flows as Rec[]) : [];
+        return fls.map((fl) => `${s(fl.name)} (${(Array.isArray(fl.batches) ? (fl.batches as Rec[]) : []).map((b) => s(b.batch_no)).join(", ") || "no batch"})`).join("; ") || "No flow yet";
+      },
+      render: (r) => {
+        const p = prodById(s(r.product_id ?? r.id));
+        const fls = Array.isArray(p?.flows) ? (p.flows as Rec[]) : [];
+        if (!fls.length) return <span className="muted">No flow yet</span>;
+        return (
+          <span>
+            {fls.map((fl) => (
+              <span key={s(fl.id)} style={{ display: "block" }}>
+                <b>{s(fl.name)}</b>
+                <span className="muted"> → {(Array.isArray(fl.batches) ? (fl.batches as Rec[]) : []).length ? (fl.batches as Rec[]).map((b) => `${s(b.batch_no)} (${fmtNum(n(b.qty_on_hand))})`).join(", ") : "no batch"}</span>
+              </span>
+            ))}
+          </span>
+        );
+      },
+    },
     { key: "qty", label: "Qty on Hand", numeric: true, value: (r) => n(r.qty_on_hand ?? r.qty), render: (r) => fmtNum(n(r.qty_on_hand ?? r.qty)) },
     ...(seeCost ? [
       { key: "avg", label: "Avg Cost", numeric: true, value: (r: Rec) => n(r.avg_cost), render: (r: Rec) => fmtMoney(r.avg_cost as number) } as Column<Rec>,

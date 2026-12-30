@@ -336,6 +336,24 @@ export default function InventoryClient({
     { key: "code", label: "Code", value: (r) => s(r.code), render: (r) => <span><b>{s(r.code)}</b>{r.barcode ? <div className="muted">{s(r.barcode)}</div> : null}</span> },
     { key: "name", label: "Product", value: (r) => s(r.name), render: (r) => <span>{s(r.name)}{r.brand ? <div className="muted">{s(r.brand)}{r.size ? ` · ${s(r.size)}` : ""}{r.colour ? ` · ${s(r.colour)}` : ""}</div> : null}</span> },
     { key: "unit", label: "Base Unit", value: (r) => unitName(r.base_unit_id) },
+    {
+      key: "flows", label: "Flows → Batches",
+      value: (r) => normFlows(r.flows).map((fl) => `${fl.name} (${fl.batches.map((b) => b.batch_no).join(", ") || "no batch"})`).join("; ") || "No flow yet",
+      render: (r) => {
+        const fls = normFlows(r.flows);
+        if (!fls.length) return <span className="muted">No flow yet</span>;
+        return (
+          <span>
+            {fls.map((fl) => (
+              <span key={fl.id} style={{ display: "block" }}>
+                <b>{fl.name}</b>
+                <span className="muted"> → {fl.batches.length ? fl.batches.map((b) => `${b.batch_no} (${fmtNum(b.qty_on_hand)})`).join(", ") : "no batch"}</span>
+              </span>
+            ))}
+          </span>
+        );
+      },
+    },
     { key: "qty", label: "Stock", numeric: true, value: (r) => n(r.qty_on_hand), render: (r) => fmtNum(r.qty_on_hand as number) },
     ...(seeCost ? [{ key: "cost", label: "Cost", numeric: true, value: (r: Rec) => n(r.cost_price), render: (r: Rec) => fmtMoney(r.cost_price as number) } as Column<Rec>] : []),
     { key: "retail", label: "Retail", numeric: true, value: (r) => n(r.price_retail), render: (r) => fmtMoney(r.price_retail as number) },
@@ -348,6 +366,7 @@ export default function InventoryClient({
       render: (r) => (
         <span className="row-actions">
           {canEdit && <button type="button" className="btn btn-small" onClick={() => openProduct(r)}>Edit</button>}
+          {canEdit && <button type="button" className="btn btn-small" onClick={() => { openProduct(r); setTimeout(() => document.getElementById("flows-batches-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150); }}>Flows</button>}
           <Link className="btn btn-small" href={`/inventory?tab=history&product=${s(r.id)}`}>History</Link>
           {canEdit && r.active !== false && <button type="button" className="btn btn-small" onClick={() => setDeactivateTarget(r)}>Deactivate</button>}
           {canEdit && (
@@ -720,7 +739,7 @@ export default function InventoryClient({
         ))}
         <button type="button" className="btn btn-small" onClick={() => setAltUnits([...altUnits, { unit_id: "", factor: "" }])}>+ Add Alternate Unit</button>
 
-        <h3 style={{ marginTop: 16 }}>Flows &amp; Batches</h3>
+        <h3 id="flows-batches-section" style={{ marginTop: 16 }}>Flows &amp; Batches</h3>
         {!f("id") ? (
           <p className="note">Save the product first, then open Edit to add its flows and batches.</p>
         ) : (
